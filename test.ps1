@@ -487,6 +487,24 @@ try {
         $appExit -eq 1 -and $app -match 'exige --source etw' -and
         $recordExit -eq 1 -and $record -match 'exclusivo do monitor'
     }
+    Test-Check 'log summary --top 0 devolve a agregação completa em JSON' {
+        $log = Join-Path $testData 'top-firewall.log'
+        $content = (1..12 | ForEach-Object { "2026-07-22 09:15:$('{0:d2}' -f $_) DROP TCP 203.0.113.$_ 10.0.0.2 50000 $(6000 + $_) 60 S 1 0 64240 - - - RECEIVE" }) -join "`n"
+        [IO.File]::WriteAllText($log, "$content`n", [Text.UTF8Encoding]::new($false))
+        $oldLog = $env:WUFW_LOG; $env:WUFW_LOG = $log
+        try {
+            $default = (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json log summary --window 3600 | Out-String) | ConvertFrom-Json
+            $all = (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json log summary --window 3600 --top 0 | Out-String) | ConvertFrom-Json
+        }
+        finally { $env:WUFW_LOG = $oldLog }
+        $LASTEXITCODE -eq 0 -and @($default.data.topFlows).Count -eq 10 -and
+        $default.data.flowCount -eq 12 -and @($all.data.topFlows).Count -eq 12 -and
+        $all.data.top -eq 0
+    }
+    Test-Check '--top é recusado fora do log summary' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main log tail --top 5 2>&1 | Out-String
+        $LASTEXITCODE -eq 1 -and $out -match 'exclusivo de log summary'
+    }
     Test-Check 'ajuda do monitor documenta visões, drill-down e summary' {
         $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help monitor | Out-String
         $LASTEXITCODE -eq 0 -and $out -match 'VISÕES' -and $out -match 'fluxos' -and

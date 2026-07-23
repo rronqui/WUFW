@@ -2983,6 +2983,7 @@ function Invoke-WufwSuggestCommand {
     param([string[]]$Tokens)
     $filter=ConvertFrom-WufwLogFilterArgs $Tokens
     if ($filter.AutoEnable) { throw 'suggest nunca altera auditoria; remova --auto-enable.' }
+    if ($null -ne $filter.Top) { throw '--top é exclusivo de log summary.' }
     if ($filter.Source -eq 'etw') {
         Assert-WufwEtwReadable
         $reader=New-WufwEtwReader -FromEnd $false
@@ -4025,12 +4026,21 @@ function ConvertFrom-WufwLogLine {
     }
     catch { $time = $null }
 
+    $srcIp = Get-WufwLogField $f 4
+    $dstIp = Get-WufwLogField $f 5
+    $protocol = Get-WufwLogField $f 3
+    # O pfirewall.log escreve 'ICMP' genérico mesmo para pacotes ICMPv6; a
+    # família do endereço desambigua para não rotular fe80::/fd00:: como v4.
+    if ("$protocol".ToUpperInvariant() -eq 'ICMP' -and ("$srcIp" -like '*:*' -or "$dstIp" -like '*:*')) {
+        $protocol = 'ICMPV6'
+    }
+
     return [pscustomobject]@{
         Time      = $time
         Action    = $action
-        Protocol  = Get-WufwLogField $f 3
-        SrcIp     = Get-WufwLogField $f 4
-        DstIp     = Get-WufwLogField $f 5
+        Protocol  = $protocol
+        SrcIp     = $srcIp
+        DstIp     = $dstIp
         SrcPort   = Get-WufwLogField $f 6
         DstPort   = Get-WufwLogField $f 7
         Size      = Get-WufwLogField $f 8
@@ -4575,7 +4585,7 @@ function ConvertFrom-WufwLogFilterArgs {
     $filter = @{
         Action = $null; Port = $null; NotPort = $null; From = $null; To = $null
         Protocol = $null; Protocols = $null; Direction = $null; App = $null
-        Lines = 50; Window = 60; Interval = 2
+        Lines = 50; Window = 60; Interval = 2; Top = $null
         Source = 'file'; AutoEnable = $false; Record = $null; Resolve = $false
     }
     $i = 0
@@ -4599,6 +4609,7 @@ function ConvertFrom-WufwLogFilterArgs {
             '--lines'   { if (++$i -ge $Tokens.Count) { throw "--lines exige um valor." }; $filter.Lines = [int]$Tokens[$i]; break }
             '--window'  { if (++$i -ge $Tokens.Count) { throw "--window exige um valor." }; $filter.Window = [int]$Tokens[$i]; break }
             '--interval'{ if (++$i -ge $Tokens.Count) { throw "--interval exige um valor." }; $filter.Interval = [int]$Tokens[$i]; break }
+            '--top'     { if (++$i -ge $Tokens.Count) { throw "--top exige um valor." }; $filter.Top = [int]$Tokens[$i]; break }
             '--source'  { if (++$i -ge $Tokens.Count) { throw "--source exige file ou etw." }; $filter.Source = "$($Tokens[$i])".ToLowerInvariant(); break }
             '--auto-enable' { $filter.AutoEnable = $true; break }
             default     { throw "opção desconhecida: '$($Tokens[$i])'" }
@@ -4618,6 +4629,7 @@ function ConvertFrom-WufwLogFilterArgs {
         })
     }
     if ($filter.App -and $filter.App -notmatch '[\*\?]') { $filter.App = "*$($filter.App)*" }
+    if ($null -ne $filter.Top -and ($filter.Top -lt 0 -or $filter.Top -gt 100000)) { throw '--top precisa estar entre 0 (todos) e 100000.' }
     if ($filter.Lines -lt 1 -or $filter.Lines -gt 100000) { throw '--lines precisa estar entre 1 e 100000.' }
     if ($filter.Window -lt 5 -or $filter.Window -gt 86400) { throw '--window precisa estar entre 5 e 86400 segundos.' }
     if ($filter.Interval -lt 1 -or $filter.Interval -gt 60) { throw '--interval precisa estar entre 1 e 60 segundos.' }
@@ -4728,7 +4740,9 @@ function Get-WufwSparkline {
     $vals = @(@($Values) | Select-Object -Last $Width)
     if ($vals.Count -eq 0) { return '' }
     $max = [double](@($vals | Measure-Object -Maximum).Maximum)
-    $glyphs = [char[]]'▁▂▃▄▅▆▇█'
+    # ASCII deliberado: blocos Unicode (▁▂▃…) viram "tofu" em fontes de console
+    # sem esses glifos, e o sparkline é reforço visual, não informação.
+    $glyphs = [char[]]'_.:-=+#@'
     $sb = [Text.StringBuilder]::new()
     foreach ($v in $vals) {
         $idx = if ($max -le 0) { 0 } else { [int][Math]::Min(7, [Math]::Floor(([double]$v / $max) * 7 + 0.5)) }
@@ -4947,6 +4961,25 @@ function Get-WufwMonitorBlindSpots {
     return @($spots)
 }
 
+# Relatório completo dos fluxos da janela: arquivo não tem altura de tela,
+# então aqui não existe corte de top-N nem truncamento de endereço.
+function Format-WufwFlowReportLines {
+    param($Summary)
+    $rows = @($Summary.TopFlows)
+    $lines = New-Object System.Collections.ArrayList
+    [void]$lines.Add("fluxos da janela: $($rows.Count) (lista completa, sem corte de tela)")
+    if ($rows.Count -eq 0) {
+        [void]$lines.Add('  nenhum fluxo na janela.')
+        return @($lines.ToArray())
+    }
+    $fmt = '{0,7} {1,6} {2,6}  {3,-3} {4,-5} {5,-39} -> {6,-45} {7}'
+    [void]$lines.Add(($fmt -f 'TOTAL', 'ALLOW', 'DROP', 'DIR', 'PROTO', 'ORIGEM', 'DESTINO:PORTA', 'SERVIÇO'))
+    foreach ($r in $rows) {
+        [void]$lines.Add(($fmt -f $r.Total, $r.Allowed, $r.Dropped, "$($r.Dir)", "$($r.Proto)", "$($r.Src)", (Format-WufwEndpoint "$($r.Dst)" "$($r.Port)"), "$($r.Service)"))
+    }
+    return @($lines.ToArray())
+}
+
 function Format-WufwMonitorSessionSummary {
     param($Session, $Now = $null)
     if (-not $Now) { $Now = Get-Date }
@@ -4959,7 +4992,7 @@ function Format-WufwMonitorSessionSummary {
     if ($Session.Flows.Count -gt 0) {
         [void]$lines.Add('top fluxos da sessão:')
         foreach ($row in @(@($Session.Flows.Values) | Sort-Object @{ Expression = { $_.Total }; Descending = $true } | Select-Object -First 5)) {
-            [void]$lines.Add(('  {0,6}x {1,-3} {2,-6} {3} -> {4}{5}' -f $row.Total, $row.Dir, $row.Proto, $row.Src, $row.Dst, $(if ($row.Port) { ":$($row.Port)" } else { '' })))
+            [void]$lines.Add(('  {0,6}x {1,-3} {2,-6} {3} -> {4}' -f $row.Total, $row.Dir, $row.Proto, $row.Src, (Format-WufwEndpoint "$($row.Dst)" "$($row.Port)")))
         }
     }
     if (@($Session.Alerts).Count -gt 0) {
@@ -5030,6 +5063,7 @@ function Assert-WufwLogReadable {
 function Invoke-WufwLogTail {
     param($Filter)
     if ($Filter.Record) { throw '--record é exclusivo do monitor.' }
+    if ($null -ne $Filter.Top) { throw '--top é exclusivo de log summary.' }
     if ($Filter.Source -eq 'etw') { Initialize-WufwEtwSource $Filter }
     else { Assert-WufwLogReadable (Get-WufwLogFile) }
     $reader = New-WufwTrafficReader -Filter $Filter -FromEnd $false
@@ -5048,6 +5082,7 @@ function Invoke-WufwLogTail {
 function Invoke-WufwLogFollow {
     param($Filter)
     if ($Filter.Record) { throw '--record é exclusivo do monitor.' }
+    if ($null -ne $Filter.Top) { throw '--top é exclusivo de log summary.' }
     if ($Filter.Source -eq 'etw') { Initialize-WufwEtwSource $Filter }
     else { Assert-WufwLogReadable (Get-WufwLogFile) }
     $reader = New-WufwTrafficReader -Filter $Filter -FromEnd $true
@@ -5089,6 +5124,15 @@ function Limit-WufwTextLeft {
     return ('…' + $Text.Substring($Text.Length - ($Max - 1)))
 }
 
+# Endpoint legível: IPv6 com porta usa colchetes para a porta não se confundir
+# com um grupo do endereço ([fe80::1]:53).
+function Format-WufwEndpoint {
+    param([AllowEmptyString()][string]$Ip, [AllowEmptyString()][string]$Port)
+    if (-not $Port) { return "$Ip" }
+    if ("$Ip" -like '*:*') { return "[$Ip]:$Port" }
+    return "${Ip}:$Port"
+}
+
 function Format-WufwMonitorScreen {
     param($Summary, [hashtable]$View)
 
@@ -5107,6 +5151,7 @@ function Format-WufwMonitorScreen {
     $badges = @()
     if ($View.Paused) { $badges += '[PAUSADO]' }
     if ($View.DropsOnly) { $badges += '[SÓ DROPS]' }
+    if ($View.AllowsOnly) { $badges += '[SÓ ALLOWS]' }
     if ($View.FilterLabel) { $badges += '[FILTRO]' }
     if ($View.CapHit) { $badges += '[JANELA CHEIA]' }
     $source = if ($View.Source) { " · fonte $($View.Source)" } else { '' }
@@ -5143,14 +5188,14 @@ function Format-WufwMonitorScreen {
     if ($View.Help) {
         & $add 'TECLAS DO MONITOR' 'Cyan'
         & $add '  1..6        visões: 1 fluxos · 2 origens · 3 destinos · 4 portas · 5 protocolos · 6 aplicações (ETW)'
-        & $add '  s           cicla as visões          d  alterna só bloqueios       n  exibe/oculta ruído local'
+        & $add '  s           cicla as visões          d  só bloqueios   a  só permitidos   n  ruído local'
         & $add '  ↑ ↓ Enter   seleciona linha e abre o detalhe                       Esc/Backspace  volta'
         & $add '  Enter       (no detalhe) aplica o fluxo como filtro instantâneo'
         & $add '  f           filtro em runtime, mesma sintaxe da CLI sem os hifens:'
         & $add '                drops port 445,3389 proto tcp from 203.0.113.0/24    (vazio limpa)'
         & $add '  r           mostra a regra sugerida no detalhe (o monitor nunca aplica regras)'
         & $add '  + -         dobra/reduz a janela      p  pausa a captura            c  limpa a janela'
-        & $add '  w           grava resumo em arquivo   q  sai e imprime o resumo da sessão'
+        & $add '  w           grava resumo em arquivo (todos os fluxos da janela)   q  sai com resumo'
         & $add ''
         & $add '  O filtro de runtime afeta somente a visão; a captura da janela continua íntegra.' 'DarkGray'
         & $add ''
@@ -5164,13 +5209,32 @@ function Format-WufwMonitorScreen {
         'protocols' { $Summary.TopProtocols } 'apps' { $Summary.TopApps }
     })
 
-    $header = switch ($mode) {
-        'flows' { 'ORIGEM → DESTINO:PORTA' } 'sources' { 'ORIGEM (CLASSE)' }
-        'destinations' { 'DESTINO (CLASSE)' } 'ports' { 'PORTA/PROTO  SERVIÇO' }
-        'protocols' { 'PROTOCOLO DIREÇÃO' } 'apps' { 'APLICAÇÃO' }
+    # Na visão de fluxos, cabeçalho e linhas compartilham o mesmo formato e as
+    # mesmas larguras calculadas: o alinhamento é garantido por construção.
+    $flowSrcW = 0; $flowDstW = 0
+    $flowLabel = {
+        param([string]$Dir, [string]$Proto, [string]$Src, [string]$Dst, [string]$Svc)
+        ('{0,-3} {1,-5} {2} → {3}{4}' -f $Dir, $Proto,
+            (Limit-WufwText $Src $flowSrcW).PadRight($flowSrcW),
+            (Limit-WufwText $Dst $flowDstW).PadRight($flowDstW),
+            $(if ($Svc) { "  $Svc" } else { '' }))
     }
-    & $add (('  {0,7} {1,6} {2,6}  {3}' -f 'TOTAL', 'ALLOW', 'DROP', $header)) 'Cyan'
-    & $add (('  {0,7} {1,6} {2,6}  {3}' -f '-----', '-----', '----', ('-' * [Math]::Min(40, $header.Length)))) 'DarkGray'
+    if ($mode -eq 'flows') {
+        $avail = [Math]::Max(24, $w - 39 - 11)
+        $flowSrcW = [Math]::Max(9, [Math]::Min(39, [int]($avail * 0.45)))
+        $flowDstW = [Math]::Max(13, $avail - $flowSrcW)
+        & $add (('  {0,7} {1,6} {2,6}  {3}' -f 'TOTAL', 'ALLOW', 'DROP', (& $flowLabel 'DIR' 'PROTO' 'ORIGEM' 'DESTINO:PORTA' 'SERVIÇO'))) 'Cyan'
+        & $add (('  {0,7} {1,6} {2,6}  {3}' -f '-----', '-----', '----', (& $flowLabel '---' '-----' ('-' * 6) ('-' * 13) '-------'))) 'DarkGray'
+    }
+    else {
+        $header = switch ($mode) {
+            'sources' { 'ORIGEM (CLASSE)' } 'destinations' { 'DESTINO (CLASSE)' }
+            'ports' { 'PORTA/PROTO  SERVIÇO' } 'protocols' { 'PROTOCOLO DIREÇÃO' }
+            'apps' { 'APLICAÇÃO' } default { '' }
+        }
+        & $add (('  {0,7} {1,6} {2,6}  {3}' -f 'TOTAL', 'ALLOW', 'DROP', $header)) 'Cyan'
+        & $add (('  {0,7} {1,6} {2,6}  {3}' -f '-----', '-----', '----', ('-' * [Math]::Min(40, $header.Length)))) 'DarkGray'
+    }
 
     if ($rows.Count -eq 0) {
         & $add '  nenhum evento na janela.' 'Gray'
@@ -5186,15 +5250,7 @@ function Format-WufwMonitorScreen {
             $sel = if ($View.Selected -eq $idx -and -not $View.Detail) { '▸ ' } else { '  ' }
             $label = switch ($mode) {
                 'flows' {
-                    $avail = [Math]::Max(24, $w - 39 - 11)
-                    $srcW = [Math]::Max(9, [Math]::Min(39, [int]($avail * 0.45)))
-                    $dstW = [Math]::Max(11, $avail - $srcW)
-                    $dst = "$($r.Dst)$(if ($r.Port) { ":$($r.Port)" })"
-                    $svc = "$($r.Service)"
-                    ('{0,-3} {1,-5} {2} → {3}{4}' -f $r.Dir, $r.Proto,
-                        (Limit-WufwText "$($r.Src)" $srcW).PadRight($srcW),
-                        (Limit-WufwText $dst $dstW).PadRight($dstW),
-                        $(if ($svc) { "  $svc" } else { '' }))
+                    & $flowLabel "$($r.Dir)" "$($r.Proto)" "$($r.Src)" (Format-WufwEndpoint "$($r.Dst)" "$($r.Port)") "$($r.Service)"
                 }
                 'sources' { "$($r.Key)$(if ($r.Class) { "  ($($r.Class))" })" }
                 'destinations' { "$($r.Key)$(if ($r.Class) { "  ($($r.Class))" })" }
@@ -5229,7 +5285,7 @@ function Format-WufwMonitorScreen {
         $srcCls = if ($di.SrcClass) { " ($($di.SrcClass))" } else { '' }
         $dstCls = if ($di.DstClass) { " ($($di.DstClass))" } else { '' }
         $svc = if ($di.Service) { " · $($di.Service)" } else { '' }
-        & $add (Limit-WufwText "  $($d.Src)$srcCls → $($d.Dst)$(if ($d.Port) { ":$($d.Port)" })/$($d.Proto)$dstCls$svc  [$($d.Dir)]" $w) 'White'
+        & $add (Limit-WufwText "  $($d.Src)$srcCls → $(Format-WufwEndpoint "$($d.Dst)" "$($d.Port)")/$($d.Proto)$dstCls$svc  [$($d.Dir)]" $w) 'White'
         $firstAge = if ($d.First) { "primeiro há $([int][Math]::Max(0, ($now - $d.First).TotalSeconds))s" } else { '' }
         $lastAge = if ($d.Last) { "último há $([int][Math]::Max(0, ($now - $d.Last).TotalSeconds))s" } else { '' }
         & $add (Limit-WufwText ("  $($d.Total) evento(s) · $($d.Allowed) allow · $($d.Dropped) drop$(if ($firstAge) { " · $firstAge" })$(if ($lastAge) { " · $lastAge" })") $w) 'Gray'
@@ -5257,7 +5313,7 @@ function Format-WufwMonitorScreen {
     else {
         $filterText = if ($View.FilterLabel) { "filtro: $($View.FilterLabel)   " } else { '' }
         $keys = if ($View.Detail) { '[r] regra sugerida · [Enter] filtrar este fluxo · [Esc] voltar · [q] sair' }
-        else { '[1-6] visões · [↑↓ Enter] detalhe · [f]iltro [d]rops [n] ruído [p]ausa [+/-] janela [w] gravar [h] ajuda [q] sair' }
+        else { '[1-6] visões · [↑↓ Enter] detalhe · [f]iltro [d]rops [a]llows [n] ruído [p]ausa [+/-] janela [w] gravar [h] ajuda [q] sair' }
         & $add (Limit-WufwText "$filterText$keys" $w) 'DarkGray'
     }
     return @($lines.ToArray())
@@ -5360,6 +5416,7 @@ function Invoke-WufwMonitor {
     if ([Console]::IsOutputRedirected -or [Console]::IsInputRedirected) {
         throw "o painel precisa de um console interativo. Para saída redirecionada use: wufw log follow ou wufw log summary"
     }
+    if ($null -ne $Filter.Top) { throw '--top é exclusivo de log summary.' }
     if ($Filter.Source -eq 'etw') { Initialize-WufwEtwSource $Filter }
     else { Assert-WufwLogReadable (Get-WufwLogFile) }
     $reader = New-WufwTrafficReader -Filter $Filter -FromEnd $true
@@ -5383,7 +5440,7 @@ function Invoke-WufwMonitor {
     $view = @{
         Window = [Math]::Max(5, $Filter.Window); Mode = 'flows'; Paused = $false
         Path = $path; Source = $Filter.Source
-        DropsOnly = $false; ShowNoise = $false; ShowRule = $false
+        DropsOnly = $false; AllowsOnly = $false; ShowNoise = $false; ShowRule = $false
         FilterLabel = $baseLabel
         Selected = 0; Detail = $null; DetailInfo = $null
         Help = $false; Message = $null; MessageTicks = 0
@@ -5475,6 +5532,7 @@ function Invoke-WufwMonitor {
             $visible = @($buffer)
             if ($runtimeFilter) { $visible = @($visible | Where-Object { Test-WufwLogFilter $_ $runtimeFilter }) }
             if ($view.DropsOnly) { $visible = @($visible | Where-Object { $_.Action -ne 'ALLOW' }) }
+            elseif ($view.AllowsOnly) { $visible = @($visible | Where-Object { $_.Action -ne 'DROP' }) }
             $summary = Get-WufwLogSummary -Entries $visible -Top 12 -IncludeNoise:$view.ShowNoise
 
             $tickAlerts = @(Get-WufwMonitorAlerts $visible)
@@ -5560,7 +5618,14 @@ function Invoke-WufwMonitor {
                     $ch = "$($keyInfo.KeyChar)".ToLower()
                     if ($ch -eq 'q') { return }
                     elseif ($ch -eq 'p') { $view.Paused = -not $view.Paused }
-                    elseif ($ch -eq 'd') { $view.DropsOnly = -not $view.DropsOnly }
+                    elseif ($ch -eq 'd') {
+                        $view.DropsOnly = -not $view.DropsOnly
+                        if ($view.DropsOnly) { $view.AllowsOnly = $false }
+                    }
+                    elseif ($ch -eq 'a') {
+                        $view.AllowsOnly = -not $view.AllowsOnly
+                        if ($view.AllowsOnly) { $view.DropsOnly = $false }
+                    }
                     elseif ($ch -eq 'n') { $view.ShowNoise = -not $view.ShowNoise }
                     elseif ($ch -eq 'c') { $buffer.Clear(); $history.Clear() }
                     elseif ($ch -eq 'h' -or $ch -eq '?') { $view.Help = -not $view.Help }
@@ -5588,10 +5653,12 @@ function Invoke-WufwMonitor {
                     elseif ($ch -eq 'w') {
                         try {
                             $reportPath = Join-Path (Get-Location).Path ("wufw-monitor-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.txt')
+                            $fullSummary = Get-WufwLogSummary -Entries @($visible) -Top 2147483647 -IncludeNoise:$view.ShowNoise
                             $reportLines = @(Format-WufwMonitorSessionSummary $session) + @('') +
-                                @((Format-WufwMonitorScreen -Summary $summary -View $view) | ForEach-Object { $_.Text })
+                                @((Format-WufwMonitorScreen -Summary $summary -View $view) | ForEach-Object { $_.Text }) + @('') +
+                                @(Format-WufwFlowReportLines $fullSummary)
                             [IO.File]::WriteAllLines($reportPath, [string[]]$reportLines, [Text.UTF8Encoding]::new($false))
-                            $view.Message = "resumo gravado em $reportPath"
+                            $view.Message = "resumo gravado em $reportPath (todos os $($fullSummary.FlowCount) fluxos da janela)"
                             $view.MessageTicks = 3
                         }
                         catch { $view.Message = "falha ao gravar resumo: $($_.Exception.Message)"; $view.MessageTicks = 3 }
@@ -5678,7 +5745,8 @@ function Invoke-WufwLogSummaryCommand {
         $windowed = @($matched | Where-Object { -not $_.Time -or $_.Time -ge $cutoff })
     }
 
-    $sum = Get-WufwLogSummary -Entries $windowed -Top 10 -IncludeNoise $false
+    $topLimit = if ($null -eq $Filter.Top) { 10 } elseif ([int]$Filter.Top -eq 0) { 2147483647 } else { [int]$Filter.Top }
+    $sum = Get-WufwLogSummary -Entries $windowed -Top $topLimit -IncludeNoise $false
     $alerts = @(Get-WufwMonitorAlerts $windowed)
     $rowsOut = {
         param($Rows)
@@ -5694,6 +5762,8 @@ function Invoke-WufwLogSummaryCommand {
         source = $Filter.Source; path = $path
         examined = $all.Count; matched = $matched.Count
         windowSeconds = $Filter.Window; windowed = $windowed.Count
+        top = $(if ($null -eq $Filter.Top) { 10 } else { [int]$Filter.Top })
+        flowCount = $sum.FlowCount
         totals = [ordered]@{
             total = $sum.Total; allowed = $sum.Allowed; dropped = $sum.Dropped
             lost = $sum.Lost; noise = $sum.Noise
@@ -5720,7 +5790,7 @@ function Invoke-WufwLogSummaryCommand {
         Write-Wufw ''
         Write-Wufw ('{0,7} {1,6} {2,6}  {3,-3} {4,-5} {5,-21} -> {6,-27} {7}' -f 'TOTAL', 'ALLOW', 'DROP', 'DIR', 'PROTO', 'ORIGEM', 'DESTINO:PORTA', 'SERVIÇO') 'Cyan'
         foreach ($r in @($sum.TopFlows)) {
-            $dst = "$($r.Dst)$(if ($r.Port) { ":$($r.Port)" })"
+            $dst = Format-WufwEndpoint "$($r.Dst)" "$($r.Port)"
             Write-Wufw ('{0,7} {1,6} {2,6}  {3,-3} {4,-5} {5,-21} -> {6,-27} {7}' -f $r.Total, $r.Allowed, $r.Dropped, $r.Dir, $r.Proto, (Limit-WufwText "$($r.Src)" 21), (Limit-WufwText $dst 27), "$($r.Service)")
         }
         if ($sum.OtherFlows -gt 0) { Write-Wufw "…e mais $($sum.OtherFlows) fluxo(s)" 'DarkGray' }
@@ -6076,10 +6146,64 @@ function Invoke-WufwSelfTest {
         $sum = Get-WufwLogSummary -Entries @($e1, $e1) -Top 5
         $sum.TopApps[0].Key -eq 'C:\apps\chrome.exe' -and $sum.TopApps[0].Total -eq 2 -and $sum.Out.Total -eq 2
     }
-    Test-Case 'monitor: sparkline reflete picos com largura limitada' {
+    Test-Case 'monitor: sparkline reflete picos com caracteres portáveis' {
         $s = Get-WufwSparkline -Values @(0, 1, 2, 4, 8) -Width 5
-        $s.Length -eq 5 -and $s[4] -eq [char]'█' -and $s[0] -eq [char]'▁' -and
+        $portable = @($s.ToCharArray() | Where-Object { $_ -notin ([char[]]'_.:-=+#@') }).Count -eq 0
+        $s.Length -eq 5 -and $s[4] -eq [char]'@' -and $s[0] -eq [char]'_' -and $portable -and
         (Get-WufwSparkline -Values @()) -eq '' -and (Get-WufwSparkline -Values @(1..40) -Width 10).Length -eq 10
+    }
+    Test-Case 'log: ICMP com endereços IPv6 vira ICMPV6' {
+        $v6 = ConvertFrom-WufwLogLine '2026-07-22 09:15:08 DROP ICMP fe80::96ea:eaff:fe1c:bab1 fe80::7a61:20fe:778d:bda5 - - 60 - - - - 135 0 - RECEIVE'
+        $v4 = ConvertFrom-WufwLogLine '2026-07-22 09:15:09 DROP ICMP 10.0.0.9 10.0.0.2 - - 60 - - - - 8 0 - RECEIVE'
+        $f6 = ConvertFrom-WufwLogFilterArgs @('--proto', 'icmpv6')
+        $v6.Protocol -eq 'ICMPV6' -and (Normalize-WufwLogProtocol $v4.Protocol) -eq 'ICMPV4' -and
+        (Test-WufwLogFilter $v6 $f6) -and -not (Test-WufwLogFilter $v4 $f6) -and
+        (Get-WufwLogSummary -Entries @($v6)).TopFlows[0].Proto -eq 'ICMPV6'
+    }
+    Test-Case 'monitor: porta em IPv6 usa colchetes' {
+        $sumV6 = Get-WufwLogSummary -Entries @([pscustomobject]@{
+            Time=(Get-Date); Action='ALLOW'; Protocol='UDP'; SrcIp='fe80::1'; DstIp='fe80::2'
+            SrcPort='5000'; DstPort='53'; Path='SEND'; Application=$null }) -Top 5
+        $screen = Format-WufwMonitorScreen -Summary $sumV6 -View @{ Window = 60; Mode = 'flows'; Path = 'X'; Width = 120 }
+        $text = @($screen | ForEach-Object { $_.Text }) -join "`n"
+        (Format-WufwEndpoint 'fe80::1' '53') -eq '[fe80::1]:53' -and
+        (Format-WufwEndpoint '1.2.3.4' '53') -eq '1.2.3.4:53' -and
+        (Format-WufwEndpoint 'fe80::1' $null) -eq 'fe80::1' -and
+        $text -match '\[fe80::2\]:53'
+    }
+    Test-Case 'monitor: cabeçalho de fluxos alinha com as linhas por construção' {
+        $sum = Get-WufwLogSummary -Entries @((ConvertFrom-WufwLogLine $sampleDrop)) -Top 5
+        $screen = @(Format-WufwMonitorScreen -Summary $sum -View @{ Window = 60; Mode = 'flows'; Path = 'X'; Width = 110 } | ForEach-Object { $_.Text })
+        $headerLine = @($screen | Where-Object { $_ -match 'TOTAL' -and $_ -match 'ORIGEM' })[0]
+        $dataLine = @($screen | Where-Object { $_ -match '203\.0\.113\.9' })[0]
+        $headerLine -match 'DIR' -and $headerLine -match 'PROTO' -and $headerLine -match 'SERVIÇO' -and
+        $headerLine.IndexOf('→') -eq $dataLine.IndexOf('→') -and
+        $headerLine.IndexOf('DIR') -eq $dataLine.IndexOf('IN ')
+    }
+    Test-Case 'monitor: relatório completo lista todos os fluxos sem corte' {
+        $many = @(for ($p = 1; $p -le 15; $p++) {
+            [pscustomobject]@{ Time=(Get-Date); Action='DROP'; Protocol='TCP'; SrcIp='203.0.113.7'
+                DstIp='10.0.0.2'; SrcPort='50000'; DstPort="$p"; Path='RECEIVE'; Application=$null }
+        })
+        $full = Get-WufwLogSummary -Entries $many -Top 2147483647
+        $report = @(Format-WufwFlowReportLines $full)
+        $report[0] -match 'fluxos da janela: 15' -and $report.Count -eq 17 -and
+        ($report -join "`n") -match 'lista completa'
+    }
+    Test-Case 'monitor: badges de só drops e só allows são exibidos' {
+        $sum = Get-WufwLogSummary -Entries @((ConvertFrom-WufwLogLine $sampleDrop)) -Top 5
+        $drops = @(Format-WufwMonitorScreen -Summary $sum -View @{ Window = 60; Mode = 'flows'; Path = 'X'; Width = 100; DropsOnly = $true } | ForEach-Object { $_.Text }) -join "`n"
+        $allows = @(Format-WufwMonitorScreen -Summary $sum -View @{ Window = 60; Mode = 'flows'; Path = 'X'; Width = 100; AllowsOnly = $true } | ForEach-Object { $_.Text }) -join "`n"
+        $drops -match '\[SÓ DROPS\]' -and $drops -notmatch '\[SÓ ALLOWS\]' -and
+        $allows -match '\[SÓ ALLOWS\]' -and $allows -notmatch '\[SÓ DROPS\]' -and
+        $allows -match '\[a\]llows'
+    }
+    Test-Case 'log: --top é validado e aceita 0 como todos' {
+        $zero = ConvertFrom-WufwLogFilterArgs @('--top', '0')
+        $fifty = ConvertFrom-WufwLogFilterArgs @('--top', '50')
+        $tooBig = try { [void](ConvertFrom-WufwLogFilterArgs @('--top', '100001')); $false } catch { $true }
+        $negative = try { [void](ConvertFrom-WufwLogFilterArgs @('--top', '-1')); $false } catch { $true }
+        $zero.Top -eq 0 -and $fifty.Top -eq 50 -and $tooBig -and $negative
     }
     Test-Case 'monitor: alerta de varredura exige limiar de portas distintas' {
         $scan = @(for ($p = 1; $p -le 16; $p++) { [pscustomobject]@{ Action='DROP'; Path='RECEIVE'; SrcIp='203.0.113.7'; DstIp='10.0.0.2'; DstPort="$p"; Protocol='TCP'; Time=(Get-Date) } })
@@ -6744,12 +6868,15 @@ LOGGING
   Portas aceitam listas e faixas (80,443,8000:8999); endereços aceitam listas
   de IP/CIDR/faixa; protocolos aceitam lista (tcp,udp).
   LIMITES: --lines 1..100000 (padrão 50); --window 5..86400 (padrão 60);
-           --interval 1..60 (padrão 2).
+           --interval 1..60 (padrão 2); --top 0..100000 (somente summary).
   WUFW_LOG substitui os caminhos dos arquivos apenas para --source file.
+  Linhas ICMP com endereços IPv6 são normalizadas como ICMPv6.
 
   summary produz a mesma agregação do painel monitor (fluxos, origens,
   destinos, portas, protocolos, aplicações e alertas) em leitura finita,
   com --json para automação. A janela é relativa ao evento mais recente.
+  --top N controla o tamanho das listas (padrão 10); --top 0 devolve todas
+  as linhas — no JSON isso entrega a agregação completa, sem corte de tela.
 "@
         monitor = @"
 MONITOR
@@ -6772,8 +6899,10 @@ MONITOR
   sugerida (o monitor nunca aplica nada).
 
   OUTRAS TECLAS: f filtro em runtime (mesma sintaxe, sem hifens: "drops port
-  445 proto tcp"); d só bloqueios; n exibe/oculta ruído de rede local;
-  p pausa; c limpa; +/- ajustam a janela; w grava resumo; h ajuda; q sai.
+  445 proto tcp"); d só bloqueios; a só permitidos (d e a são mutuamente
+  exclusivos); n exibe/oculta ruído de rede local; p pausa; c limpa;
+  +/- ajustam a janela; w grava resumo em arquivo com TODOS os fluxos da
+  janela (sem o corte de tela); h ajuda; q sai.
 
   O painel declara pontos cegos (logging low/off, auditoria ETW inativa),
   destaca eventos perdidos (INFO-EVENTS-LOST), detecta padrões de varredura
@@ -7031,6 +7160,7 @@ function Invoke-WufwMain {
                     $filter = ConvertFrom-WufwLogFilterArgs $opts
                     if ($filter.AutoEnable) { throw '--auto-enable não é válido com log path; use tail, follow ou monitor.' }
                     if ($filter.Record) { throw '--record é exclusivo do monitor.' }
+                    if ($null -ne $filter.Top) { throw '--top é exclusivo de log summary.' }
                     $paths = if ($filter.Source -eq 'etw') { @('Security/WFP ETW (eventos 5156 e 5157)') } else { @(Get-WufwLogFiles) }
                     Set-WufwResultData ([ordered]@{source=$filter.Source; paths=$paths})
                     foreach ($p in $paths) { Write-Wufw $p }

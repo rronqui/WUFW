@@ -417,7 +417,7 @@ Resultados estruturados incluem:
 | `confirm`, `rollback` | Token e decisão/digest restaurado |
 | `log path` | `source`, `paths` |
 | `log tail` | `source`, `path`, contagens e `entries` |
-| `log summary` | `totals` por direção (com `lost`/`noise`), `topFlows`, `topSources`, `topDestinations`, `topPorts`, `topProtocols`, `topApps` e `alerts` |
+| `log summary` | `totals` por direção (com `lost`/`noise`), `top`, `flowCount`, `topFlows`, `topSources`, `topDestinations`, `topPorts`, `topProtocols`, `topApps` e `alerts` |
 | `harden` | Direções, resumo, dry-run, alteradas e falhas |
 | `enable`, `disable`, `reload`, `reset` | Estado/resultados da transição, geração, regras e backup |
 | `allow`, `deny`, `reject`, `limit`, `insert`, `prepend`, `delete` | Operação, mudança, número/ID e regra normalizada |
@@ -594,12 +594,16 @@ Filtros compartilhados por `log tail`, `log follow`, `log summary` e `monitor`:
 | `--lines N` | 1–100000; padrão 50 |
 | `--window N` | 5–86400 s; padrão 60 |
 | `--interval N` | 1–60 s; padrão 2 |
+| `--top N` | Somente `log summary`; tamanho das listas (padrão 10); `0` = todas as linhas |
 | `--source file\|etw` | `file` é padrão |
 | `--auto-enable` | Somente ETW; não é aceito por `suggest` |
 | `--record ARQ.jsonl` | Somente `monitor`; grava cada evento filtrado em JSON Lines |
 | `--resolve` | Somente `monitor`; DNS reverso opcional no detalhe (gera consultas DNS) |
 
 `WUFW_LOG` substitui os caminhos somente para fonte `file`, útil em testes.
+Na fonte `file`, linhas `ICMP` com endereços IPv6 são normalizadas como
+ICMPv6 (o `pfirewall.log` não distingue as duas famílias). Endereços IPv6 com
+porta são exibidos entre colchetes (`[fe80::1]:53`).
 
 O painel `monitor` abre na visão de fluxos (origem → destino:porta/proto com
 nome de serviço) e possui seis visões: `1` fluxos, `2` origens, `3` destinos,
@@ -610,9 +614,11 @@ detalhe, `Enter` aplica o fluxo como filtro instantâneo; `r` mostra a regra
 sugerida — o monitor nunca aplica regras. `f` abre filtro em runtime com a
 mesma sintaxe da CLI sem hifens (`drops port 445 proto tcp`); o filtro de
 runtime afeta apenas a visão, nunca a captura da janela. `d` alterna só
-bloqueios, `n` exibe/oculta o ruído de rede local (multicast, broadcast e
+bloqueios e `a` só permitidos (mutuamente exclusivos; badges `[SÓ DROPS]`/
+`[SÓ ALLOWS]`), `n` exibe/oculta o ruído de rede local (multicast, broadcast e
 descoberta UDP), `p` pausa, `c` limpa, `+`/`-` ajustam a janela, `w` grava um
-resumo em arquivo, `h` abre a ajuda e `q` sai imprimindo o resumo da sessão.
+resumo em arquivo — incluindo **todos** os fluxos da janela, sem o corte de
+top-N da tela —, `h` abre a ajuda e `q` sai imprimindo o resumo da sessão.
 
 O painel também: calcula taxa sobre o tempo decorrido real e mostra a idade do
 último evento; limita o buffer da janela (com aviso `[JANELA CHEIA]`); destaca
@@ -625,6 +631,9 @@ nova na janela.
 direção, fluxos, origens, destinos, portas, protocolos, aplicações e alertas.
 A janela é relativa ao evento mais recente, útil para logs históricos. Com
 `--json`, devolve tudo no envelope padrão — é o caminho para scripts e CI.
+`--top N` controla o tamanho das listas (padrão 10) e `--top 0` devolve todas
+as linhas: no JSON isso entrega a agregação completa de fluxos (`flowCount`
+informa o total distinto), já que arquivo e automação não têm altura de tela.
 
 ETW lê eventos Security/WFP 5156 (allow) e 5157 (block). `--source etw` é
 somente leitura e nunca habilita auditoria implicitamente. `--auto-enable` é
@@ -775,8 +784,8 @@ wufw etw status
 
 | Camada | Cobertura |
 |---|---|
-| `self-test` | 102 testes puros: parser, endereços, precedência, logs, ETW, IDs, schema v4, expiração/lifecycle, auditoria, aprendizagem, filtros ricos, classificação de tráfego, agregações do monitor, detecções e renderização |
-| `test.ps1` | 59 testes de parser, ajuda/UX, documentação, timestamps, `log summary`/filtros e cenários CLI/dry-run/JSON isolados |
+| `self-test` | 108 testes puros: parser, endereços, precedência, logs, ETW, IDs, schema v4, expiração/lifecycle, auditoria, aprendizagem, filtros ricos, classificação de tráfego, agregações do monitor, detecções e renderização |
+| `test.ps1` | 61 testes de parser, ajuda/UX, documentação, timestamps, `log summary`/filtros e cenários CLI/dry-run/JSON isolados |
 | `integration-vm.ps1` | 17 etapas destrutivas/reversíveis em VM sem rota padrão |
 
 A integração valida instalação/atualização, ETW com restauração, escopos

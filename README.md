@@ -494,9 +494,11 @@ destinos, portas, protocolos, aplicações ETW); `s` cicla. `↑`/`↓` e `Enter
 abrem o detalhe do fluxo — classe do endereço, regra declarada provável,
 processo escutando na porta — e `r` mostra a regra sugerida pronta para copiar;
 o monitor nunca aplica regras. `f` filtra em runtime com a mesma sintaxe da
-CLI (sem hifens), afetando só a visão; `d` alterna bloqueios, `n` exibe/oculta
+CLI (sem hifens), afetando só a visão; `d` mostra só bloqueios e `a` só
+permitidos (mutuamente exclusivos), `n` exibe/oculta
 o ruído de rede local, `p` pausa, `c` limpa, `+`/`-` ajustam a janela, `w`
-grava um resumo, `h` abre a ajuda e `q` sai com o resumo da sessão.
+grava um resumo em arquivo com todos os fluxos da janela (sem o corte de tela),
+`h` abre a ajuda e `q` sai com o resumo da sessão.
 
 O painel declara pontos cegos (logging `low`/`off`, auditoria ETW inativa),
 destaca eventos perdidos pelo log do Windows e emite alertas conservadores com
@@ -506,7 +508,8 @@ ativa DNS reverso opcional no detalhe (gera consultas DNS).
 
 `wufw log summary` entrega a mesma agregação do painel em leitura finita —
 com `--json` para scripts e CI, que é exatamente o que `monitor` recusa por
-ser fluxo contínuo.
+ser fluxo contínuo. `--top N` controla o tamanho das listas e `--top 0`
+devolve a agregação completa de fluxos, sem corte.
 
 ## Aplicações
 
@@ -549,7 +552,7 @@ O autoteste não chama cmdlets mutáveis do firewall. A suíte cobre intervalos,
 endereços, máscaras, parser, validação de ações, precedência, hardening,
 correlação de `limit`, parser do log, filtros ricos, classificação de tráfego,
 agregações e detecções do monitor, ETW, ciclo de vida, auditoria conservadora,
-aprendizagem e renderização. Os 102 testes puros e 59 testes externos usam
+aprendizagem e renderização. Os 108 testes puros e 61 testes externos usam
 `%ProgramData%` isolado. Caminhos NetSecurity precisam de testes de integração
 em VM Windows com snapshot, incluindo GPO, reboot e sessão remota.
 
