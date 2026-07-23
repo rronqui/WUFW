@@ -1,0 +1,528 @@
+#requires -Version 7.2
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSCommandPath
+$main = Join-Path $root 'wufw.ps1'
+$pass = 0; $fail = 0
+
+function Test-Check {
+    param([string]$Name, [scriptblock]$Body)
+    try {
+        if (& $Body) { Write-Host "ok    $Name" -ForegroundColor Green; $script:pass++ }
+        else { Write-Host "FALHA $Name" -ForegroundColor Red; $script:fail++ }
+    }
+    catch { Write-Host "ERRO  $Name -> $($_.Exception.Message)" -ForegroundColor Red; $script:fail++ }
+}
+
+foreach ($file in @('wufw.ps1', 'install.ps1', 'uninstall.ps1', 'test.ps1', 'integration-vm.ps1')) {
+    Test-Check "parser: $file" {
+        $tokens = $null; $errors = $null
+        [Management.Automation.Language.Parser]::ParseFile((Join-Path $root $file), [ref]$tokens, [ref]$errors) | Out-Null
+        $errors.Count -eq 0
+    }
+}
+
+$testData = Join-Path $env:TEMP ('wufw-tests-' + [guid]::NewGuid().ToString('N'))
+$oldProgramData = $env:ProgramData
+
+function New-TestRule {
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$Action = 'allow',
+        [string]$Direction = 'in',
+        [string]$Proto = 'tcp',
+        [string]$ToPort = '8080',
+        [string]$Program = $null,
+        [string]$Service = $null,
+        [string]$CreatedAt = $null,
+        [string]$ExpiresAt = $null
+    )
+    return [ordered]@{
+        id=$Id; action=$Action; direction=$Direction; iface=$null; log='none'
+        proto=$Proto; from='any'; fromPort=$null; to='any'; toPort=$ToPort
+        app=$null; comment=$null; profile='any'; interfaceType='any'
+        program=$Program; service=$Service; createdAt=$CreatedAt; expiresAt=$ExpiresAt
+    }
+}
+
+function Write-TestState {
+    param([object[]]$Rules = @(), [int]$Version = 4)
+    $stateDir = Join-Path $script:testData 'wufw'
+    [IO.Directory]::CreateDirectory($stateDir) | Out-Null
+    $state = [ordered]@{
+        version=$Version; enabled=$false; ipv6=$true; logging='low'; appDefault='skip'
+        knownApps=@(); limitSeconds=30; limitHits=6
+        defaults=[ordered]@{incoming='deny';outgoing='allow';routed='deny'}
+        generation=0; rules=@($Rules)
+    }
+    [IO.File]::WriteAllText(
+        (Join-Path $stateDir 'state.json'),
+        ($state | ConvertTo-Json -Depth 12),
+        [Text.UTF8Encoding]::new($false)
+    )
+    return $state
+}
+
+try {
+    $env:ProgramData = $testData
+
+    Test-Check 'self-test interno' {
+        & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main self-test | Out-Host
+        $LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
+    }
+    Test-Check 'dry-run recusa ação desconhecida' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dry-run insert 1 typo 80/tcp 2>&1 | Out-String
+        $LASTEXITCODE -eq 1 -and $out -match 'ação inválida'
+    }
+    Test-Check 'dry-run recusa máscara não contígua' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dry-run allow from 10.0.0.1/255.0.255.0 2>&1 | Out-String
+        $LASTEXITCODE -eq 1 -and $out -match 'não contígua'
+    }
+    Test-Check 'dry-run enable não grava estado' {
+        & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dry-run enable | Out-Null
+        $LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $testData 'wufw\state.json'))
+    }
+    Test-Check 'formas de versão pública são equivalentes' {
+        $values = @(
+            (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --version | Out-String).Trim(),
+            (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main -version | Out-String).Trim(),
+            (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main version | Out-String).Trim()
+        )
+        @($values | Select-Object -Unique).Count -eq 1 -and $values[0] -eq 'wufw 1.1.0' -and
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
+    }
+    Test-Check 'dry-run de regra inativa compila regra desabilitada' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dry-run allow 8080/tcp 2>&1 | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match '-Enabled False' -and
+        $out -match 'perfis globais seriam preservados/restaurados' -and
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw\state.json'))
+    }
+    Test-Check 'código não desabilita perfis globais explicitamente' {
+        $source = Get-Content -LiteralPath $main -Raw -Encoding UTF8
+        $source -notmatch '(?is)Set-NetFirewallProfile.{0,300}-Enabled\s+(["'']?False["'']?)'
+    }
+    Test-Check 'ajuda descreve baseline e disable isolado' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help status | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match 'profile-baseline\.json' -and
+        $out -match 'nunca desliga globalmente'
+    }
+    Test-Check 'ajuda ETW disponível' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help monitor | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match '--source file\|etw' -and
+        $out -match '5156/5157' -and $out -match '--auto-enable'
+    }
+    Test-Check 'ajuda ETW descreve restauração segura' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help etw | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match 'etw-audit\.json' -and
+        $out -match 'wufw etw disable' -and $out -match 'GPO'
+    }
+    Test-Check 'ajuda inicial usa divulgação progressiva e caminho seguro' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help | Out-String
+        $lines = @($out -split "`r?`n").Count
+        $LASTEXITCODE -eq 0 -and $lines -le 55 -and $out -match 'COMECE COM SEGURANÇA' -and
+        $out -match 'wufw doctor' -and $out -match 'wufw help allow' -and $out -match 'help all'
+    }
+    Test-Check 'ajuda contextual aceita nomes de comandos' {
+        $rules = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help allow | Out-String
+        $reports = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help show | Out-String
+        $install = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help uninstall | Out-String
+        $LASTEXITCODE -eq 0 -and $rules -match '^REGRAS' -and $reports -match '^RELATÓRIOS SHOW' -and
+        $install -match '^INSTALAÇÃO E DESINSTALAÇÃO'
+    }
+    Test-Check 'help funciona antes ou depois do comando' {
+        $before = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --help status | Out-String
+        $after = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main status --help | Out-String
+        $short = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main -h status | Out-String
+        $LASTEXITCODE -eq 0 -and $before -match '^STATUS E POLÍTICA EFETIVA' -and
+        $before -eq $after -and $before -eq $short
+    }
+    Test-Check 'help all cobre opções, schema, recuperação e troubleshooting' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help all | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match 'OPÇÕES GLOBAIS E CONFIRMAÇÕES' -and
+        $out -match 'SCHEMA DECLARATIVO v4' -and $out -match 'limitSeconds=5\.\.3600' -and
+        $out -match 'SAÍDA JSON' -and $out -match 'SOLUÇÃO DE PROBLEMAS' -and
+        $out -match 'INSTALAÇÃO E DESINSTALAÇÃO' -and
+        $out -match 'REGRAS TEMPORÁRIAS' -and $out -match 'APRENDIZAGEM SUPERVISIONADA' -and
+        $out -match 'AUDITORIA PROFUNDA E LIMPEZA'
+    }
+    Test-Check 'help contextual cobre as três novas famílias com decisões de segurança' {
+        $temporary = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help temporary | Out-String
+        $learn = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help learn | Out-String
+        $audit = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help cleanup | Out-String
+        $LASTEXITCODE -eq 0 -and $temporary -match '--expires-in' -and
+        $temporary -match 'SYSTEM' -and $temporary -match 'boot' -and
+        $learn -match 'Nenhuma sugestão.*automaticamente' -and $learn -match 'auditoria de falhas' -and
+        $audit -match 'conservadora' -and $audit -match 'regras externas'
+    }
+    Test-Check 'referência técnica cobre todos os comandos públicos e campos de estado' {
+        $reference = Get-Content -LiteralPath (Join-Path $root 'REFERENCE.md') -Raw -Encoding UTF8
+        $commands = @('enable','disable','reload','reset','status','show','default','allow','deny','reject','limit','insert','prepend','delete','temporary','learn','cleanup','logging','app','doctor','explain','validate','diff','export','apply','import','snapshot','init','suggest','recovery','confirm','rollback','harden','unharden','log path','log tail','log follow','monitor','etw','limit-watcher','self-test','version','help')
+        $fields = @('version','enabled','ipv6','logging','appDefault','knownApps','limitSeconds','limitHits','defaults','generation','rules','interfaceType','program','service','createdAt','expiresAt')
+        @($commands | Where-Object { $reference -notmatch [regex]::Escape($_) }).Count -eq 0 -and
+        @($fields | Where-Object { $reference -notmatch [regex]::Escape($_) }).Count -eq 0 -and
+        $reference -match '-KeepFirewallRules' -and $reference -match '-WhatIf' -and
+        $reference -match 'GPO/MDM reais'
+    }
+    Test-Check 'show listening em JSON não mistura tabela com envelope' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json show listening | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 0 -and $obj.schemaVersion -eq 1 -and $obj.command -eq 'show' -and
+        $null -ne $obj.data -and @($obj.data).Count -gt 0
+    }
+    Test-Check 'comandos contínuos recusam JSON em envelope válido' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json monitor | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 1 -and -not $obj.ok -and $obj.exitCode -eq 1 -and
+        $obj.messages[0].message -match 'interativos/contínuos'
+    }
+    Test-Check 'log tail finito devolve eventos estruturados em JSON' {
+        $log = Join-Path $testData 'tail-firewall.log'
+        [IO.Directory]::CreateDirectory($testData) | Out-Null
+        [IO.File]::WriteAllText($log,"2026-07-22 09:15:00 DROP TCP 203.0.113.9 10.0.0.2 50000 445 60 S 1 0 64240 - - - RECEIVE`n",[Text.UTF8Encoding]::new($false))
+        $oldLog=$env:WUFW_LOG; $env:WUFW_LOG=$log
+        try { $raw=& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json log tail --source file --lines 10 | Out-String; $obj=$raw|ConvertFrom-Json }
+        finally {$env:WUFW_LOG=$oldLog}
+        $LASTEXITCODE -eq 0 -and $obj.data.source -eq 'file' -and $obj.data.returned -eq 1 -and
+        $obj.data.entries[0].Action -eq 'DROP' -and $obj.data.entries[0].DstPort -eq '445'
+    }
+    Test-Check 'harden dry-run em JSON não mistura tabela com envelope' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --dry-run harden incoming | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 0 -and $obj.ok -and $obj.command -eq 'harden' -and
+        ($null -eq $obj.data -or [bool]$obj.data.dryRun)
+    }
+    Test-Check 'auto-enable é recusado fora de uma leitura ETW' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main log path --auto-enable 2>&1 | Out-String
+        $LASTEXITCODE -eq 1 -and $out -match 'exige --source etw'
+    }
+    Test-Check 'saída JSON de versão é um envelope único' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --version | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 0 -and $obj.schemaVersion -eq 1 -and $obj.ok -and
+        $obj.command -eq 'version' -and $obj.data.version -eq '1.1.0'
+    }
+    Test-Check 'opção global malformada usa código 2 e JSON válido' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --confirm-within abc enable | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 2 -and -not $obj.ok -and $obj.exitCode -eq 2 -and
+        $obj.messages[0].message -match 'segundos inteiros'
+    }
+    Test-Check 'dry-run compila escopos nativos' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dry-run allow 443/tcp profile private,domain interface-type wireless program C:\Windows\System32\svchost.exe service Dnscache 2>&1 | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match '-Profile Private,Domain' -and
+        $out -match '-InterfaceType Wireless' -and $out -match '-Program C:\\Windows' -and
+        $out -match '-Service Dnscache'
+    }
+    Test-Check 'validate migra estado legado sem gravar ProgramData' {
+        $fixture = Join-Path $testData 'legacy.json'
+        [IO.Directory]::CreateDirectory($testData) | Out-Null
+        $legacy = [ordered]@{version=2;enabled=$false;ipv6=$true;logging='low';appDefault='skip';knownApps=@();limitSeconds=30;limitHits=6;defaults=@{incoming='deny';outgoing='allow';routed='deny'};generation=0;rules=@(@{action='allow';direction='in';iface=$null;log='none';proto='tcp';from='any';fromPort=$null;to='any';toPort='8080';app=$null;comment=$null})}
+        [IO.File]::WriteAllText($fixture,($legacy|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json validate $fixture | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 0 -and $obj.data.valid -and $obj.data.rules -eq 1 -and
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
+    }
+    Test-Check 'init apenas visualiza e não grava estado' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json init web-server | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 0 -and -not $obj.data.applied -and @($obj.data.desired.rules).Count -eq 2 -and
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
+    }
+    Test-Check 'doctor somente leitura não cria armazenamento' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json doctor | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -in @(0,3) -and $obj.data.checks.Count -ge 8 -and
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
+    }
+    Test-Check 'suggest lê log sintético sem aplicar regra' {
+        $log = Join-Path $testData 'firewall.log'
+        [IO.File]::WriteAllText($log,"2026-07-22 09:15:00 DROP TCP 203.0.113.9 10.0.0.2 50000 445 60 S 1 0 64240 - - - RECEIVE`n",[Text.UTF8Encoding]::new($false))
+        $oldLog=$env:WUFW_LOG; $env:WUFW_LOG=$log
+        try { $raw=& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json suggest --source file --lines 10 | Out-String; $obj=$raw|ConvertFrom-Json }
+        finally {$env:WUFW_LOG=$oldLog}
+        $LASTEXITCODE -eq 0 -and $obj.data.drops -eq 1 -and $obj.data.suggestions[0].rule -match 'port 445' -and
+        $obj.data.suggestions[0].rule -match '^allow in to 10\.0\.0\.2' -and
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw\state.json'))
+    }
+    Test-Check 'opção global desconhecida usa código 2 e orientação contextual' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --jsoon status | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 2 -and -not $obj.ok -and $obj.exitCode -eq 2 -and
+        $obj.messages[0].message -match 'opção global desconhecida' -and
+        $obj.messages[0].message -match 'help options'
+    }
+    Test-Check 'erro de digitação sugere o comando mais próximo' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main statsu 2>&1 | Out-String
+        $LASTEXITCODE -eq 1 -and $out -match "Você quis dizer 'wufw status'" -and
+        $out -match 'wufw help'
+    }
+    Test-Check 'status recusa modo inválido sem ignorar entrada' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main status banana 2>&1 | Out-String
+        $LASTEXITCODE -eq 1 -and $out -match 'modo de status inválido' -and
+        $out -match 'status verbose' -and $out -match 'status numbered'
+    }
+    Test-Check 'comandos simples recusam argumentos excedentes' {
+        $status = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main status verbose ignorado 2>&1 | Out-String
+        $statusExit = $LASTEXITCODE
+        $version = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main version ignorado 2>&1 | Out-String
+        $versionExit = $LASTEXITCODE
+        $statusExit -eq 1 -and $status -match 'uso: wufw status' -and
+        $versionExit -eq 1 -and $version -match 'uso: wufw version'
+    }
+    Test-Check 'JSON nunca abre confirmação interativa' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json reset | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 1 -and -not $obj.ok -and
+        $obj.messages[0].message -match 'não interativo' -and
+        $obj.messages[0].message -match '--dry-run' -and
+        $obj.messages[0].message -match '--force'
+    }
+    Test-Check 'adição dry-run fornece resultado JSON acionável' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --dry-run allow 8443/tcp | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 0 -and $obj.ok -and $obj.data.changed -and $obj.data.dryRun -and
+        $obj.data.operation -eq 'add' -and $obj.data.number -eq 1 -and
+        $obj.data.id -match '^r-' -and $obj.data.rule -match '8443'
+    }
+    Test-Check 'regra temporária dry-run expõe ciclo de vida sem gravar estado' {
+        $before = [DateTimeOffset]::UtcNow
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --dry-run allow 8444/tcp --expires-in 5m | Out-String
+        $after = [DateTimeOffset]::UtcNow
+        $obj = $raw | ConvertFrom-Json
+        $expires = [DateTimeOffset]$obj.data.expiresAt
+        $created = [DateTimeOffset]$obj.data.createdAt
+        $LASTEXITCODE -eq 0 -and $obj.ok -and $obj.data.temporary -and
+        $obj.data.rule -match '--until' -and $created -ge $before.AddSeconds(-2) -and
+        $created -le $after.AddSeconds(2) -and $expires -ge $before.AddMinutes(4.9) -and
+        $expires -le $after.AddMinutes(5.1)
+    }
+    Test-Check 'regras temporárias recusam duração insegura e expiração ambígua' {
+        $short = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dry-run allow 8444/tcp --expires-in 5s 2>&1 | Out-String
+        $shortExit = $LASTEXITCODE
+        $dual = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dry-run allow 8444/tcp --expires-in 5m --until 2030-01-01T00:00:00Z 2>&1 | Out-String
+        $dualExit = $LASTEXITCODE
+        $shortExit -eq 1 -and $short -match '30 segundos' -and
+        $dualExit -eq 1 -and $dual -match 'somente uma expiração'
+    }
+    Test-Check 'perfis de aplicação possuem lista estruturada em JSON' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json app list | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 0 -and $obj.ok -and @($obj.data).Count -gt 5 -and
+        $null -ne $obj.data[0].name -and $null -ne $obj.data[0].ports
+    }
+    Test-Check 'status inativo mantém regras declaradas visíveis' {
+        $stateDir = Join-Path $testData 'wufw'
+        [IO.Directory]::CreateDirectory($stateDir) | Out-Null
+        $state = [ordered]@{
+            version=3; enabled=$false; ipv6=$true; logging='low'; appDefault='skip'; knownApps=@()
+            limitSeconds=30; limitHits=6
+            defaults=[ordered]@{incoming='deny';outgoing='allow';routed='deny'}; generation=0
+            rules=@([ordered]@{
+                id='r-1234567890abcdef'; action='allow'; direction='in'; iface=$null; log='none'
+                proto='tcp'; from='any'; fromPort=$null; to='any'; toPort='8080'; app=$null
+                comment='teste UX'; profile='any'; interfaceType='any'; program=$null; service=$null
+            })
+        }
+        [IO.File]::WriteAllText((Join-Path $stateDir 'state.json'),($state|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main status | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match 'Status do WUFW: inativo' -and
+        $out -match 'não afetam o tráfego' -and $out -match '8080/tcp'
+    }
+    Test-Check 'schema v3 é normalizado com ciclo de vida opcional' {
+        $legacyRule = New-TestRule -Id 'r-legacy0000000001' -ToPort '8181'
+        [void]$legacyRule.Remove('createdAt')
+        [void]$legacyRule.Remove('expiresAt')
+        Write-TestState -Rules @($legacyRule) -Version 3 | Out-Null
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json status | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 0 -and $obj.ok -and $obj.data.stateVersion -eq 3 -and
+        $null -eq $obj.data.rules[0].createdAt -and $null -eq $obj.data.rules[0].expiresAt
+    }
+    Test-Check 'temporary list calcula expiração e mantém leitura estruturada' {
+        $created = [DateTimeOffset]::UtcNow.AddMinutes(-1).ToString('o')
+        $expires = [DateTimeOffset]::UtcNow.AddMinutes(9).ToString('o')
+        Write-TestState -Rules @(
+            (New-TestRule -Id 'r-temporary0000001' -ToPort '8282' -CreatedAt $created -ExpiresAt $expires),
+            (New-TestRule -Id 'r-permanent0000001' -ToPort '8383')
+        ) | Out-Null
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json temporary list | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 0 -and $obj.data.count -eq 1 -and
+        $obj.data.rules[0].id -eq 'r-temporary0000001' -and
+        -not $obj.data.rules[0].expired -and $obj.data.rules[0].remainingSeconds -gt 500
+    }
+    Test-Check 'doctor deep e show detectam apenas achados comprováveis' {
+        $pastCreated = [DateTimeOffset]::UtcNow.AddHours(-2).ToString('o')
+        $pastExpired = [DateTimeOffset]::UtcNow.AddHours(-1).ToString('o')
+        Write-TestState -Rules @(
+            (New-TestRule -Id 'r-auditbase0000001' -ToPort '8080'),
+            (New-TestRule -Id 'r-auditdupe0000001' -ToPort '8080'),
+            (New-TestRule -Id 'r-auditshadow00001' -Action 'deny' -ToPort '8080'),
+            (New-TestRule -Id 'r-auditorphan00001' -ToPort '9090' -Program 'C:\wufw-tests\definitely-missing.exe'),
+            (New-TestRule -Id 'r-auditexpired0001' -ToPort '7070' -CreatedAt $pastCreated -ExpiresAt $pastExpired)
+        ) | Out-Null
+        $doctorRaw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json doctor --deep | Out-String
+        $doctorExit = $LASTEXITCODE
+        $doctor = $doctorRaw | ConvertFrom-Json
+        $shadowRaw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json show shadowed | Out-String
+        $shadow = $shadowRaw | ConvertFrom-Json
+        $doctorExit -eq 3 -and @($doctor.data.deepAudit.declared.duplicates).Count -eq 1 -and
+        @($doctor.data.deepAudit.declared.orphanedPrograms).Count -eq 1 -and
+        @($doctor.data.deepAudit.declared.expired).Count -eq 1 -and
+        @($shadow.data).Count -ge 1 -and @($shadow.data.ruleId) -contains 'r-auditshadow00001'
+    }
+    Test-Check 'cleanup safe dry-run é conservador e nunca grava o estado' {
+        $statePath = Join-Path $testData 'wufw\state.json'
+        $before = [IO.File]::ReadAllText($statePath)
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --dry-run cleanup safe | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $after = [IO.File]::ReadAllText($statePath)
+        $LASTEXITCODE -eq 0 -and $obj.data.changed -and $obj.data.selection -eq 'safe' -and
+        @($obj.data.removedIds).Count -eq 3 -and
+        @($obj.data.removedIds) -contains 'r-auditdupe0000001' -and
+        @($obj.data.removedIds) -contains 'r-auditorphan00001' -and
+        @($obj.data.removedIds) -contains 'r-auditexpired0001' -and
+        @($obj.data.removedIds) -notcontains 'r-auditshadow00001' -and $before -eq $after
+    }
+    Test-Check 'learn revisa janela sintética e aplica somente seleção em dry-run' {
+        Write-TestState | Out-Null
+        $learnDir = Join-Path $testData 'wufw\learn'
+        [IO.Directory]::CreateDirectory($learnDir) | Out-Null
+        $eventTime = Get-Date
+        $log = Join-Path $testData 'learn-firewall.log'
+        [IO.File]::WriteAllText(
+            $log,
+            "$($eventTime.ToString('yyyy-MM-dd HH:mm:ss')) DROP TCP 203.0.113.25 10.0.0.8 53000 445 60 S 1 0 64240 - - - RECEIVE`n",
+            [Text.UTF8Encoding]::new($false)
+        )
+        $session = [ordered]@{
+            version=1; id='l-test000000000001'; source='file'; status='stopped'
+            startedAt=([DateTimeOffset]$eventTime.AddMinutes(-1)).ToUniversalTime().ToString('o')
+            plannedEndAt=([DateTimeOffset]$eventTime.AddMinutes(2)).ToUniversalTime().ToString('o')
+            endedAt=([DateTimeOffset]$eventTime.AddMinutes(1)).ToUniversalTime().ToString('o')
+            createdBy='test'
+        }
+        [IO.File]::WriteAllText((Join-Path $learnDir 'session.json'),($session|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
+        $oldLog = $env:WUFW_LOG
+        $env:WUFW_LOG = $log
+        try {
+            $reviewRaw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --dry-run learn review | Out-String
+            $reviewExit = $LASTEXITCODE
+            $review = $reviewRaw | ConvertFrom-Json
+            [IO.File]::WriteAllText((Join-Path $learnDir 'review.json'),($review.data|ConvertTo-Json -Depth 20),[Text.UTF8Encoding]::new($false))
+            $applyRaw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --dry-run learn apply 1 | Out-String
+            $applyExit = $LASTEXITCODE
+            $apply = $applyRaw | ConvertFrom-Json
+        }
+        finally { $env:WUFW_LOG = $oldLog }
+        $reviewExit -eq 0 -and $review.data.examined -eq 1 -and
+        @($review.data.suggestions).Count -eq 1 -and $review.data.suggestions[0].risk -eq 'high' -and
+        $review.data.suggestions[0].rule -match 'from 203\.0\.113\.25' -and
+        $applyExit -eq 0 -and $apply.data.changed -and $apply.data.dryRun -and
+        @($apply.data.applied).Count -eq 1 -and
+        @((Get-Content (Join-Path $testData 'wufw\state.json') -Raw | ConvertFrom-Json).rules).Count -eq 0
+    }
+    Test-Check 'learn rejeita revisão obsoleta quando o estado muda' {
+        $state = Write-TestState -Rules @((New-TestRule -Id 'r-statechanged00001' -ToPort '9999'))
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --dry-run learn apply 1 | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 1 -and -not $obj.ok -and
+        $obj.messages[0].message -match 'estado mudou depois da revisão' -and
+        @((Get-Content (Join-Path $testData 'wufw\state.json') -Raw | ConvertFrom-Json).rules).Count -eq 1
+    }
+    Test-Check '--deep é recusado fora de doctor com código de entrada' {
+        $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json status --deep | Out-String
+        $obj = $raw | ConvertFrom-Json
+        $LASTEXITCODE -eq 2 -and -not $obj.ok -and $obj.exitCode -eq 2 -and
+        $obj.messages[0].message -match 'somente.*doctor|só é válido com doctor'
+    }
+    Test-Check 'monitor redirecionado orienta alternativa não interativa' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main monitor 2>&1 | Out-String
+        $LASTEXITCODE -eq 1 -and $out -match 'console interativo' -and $out -match 'wufw log follow' -and
+        $out -match 'wufw log summary'
+    }
+    Test-Check 'log summary espelha o painel em envelope JSON' {
+        $log = Join-Path $testData 'summary-firewall.log'
+        [IO.Directory]::CreateDirectory($testData) | Out-Null
+        $content = "2026-07-22 09:15:00 DROP TCP 203.0.113.9 10.0.0.2 50000 445 60 S 1 0 64240 - - - RECEIVE`n" +
+            "2026-07-22 09:15:01 ALLOW TCP 10.0.0.2 1.1.1.1 50001 443 60 - 0 0 0 - - - SEND`n"
+        [IO.File]::WriteAllText($log, $content, [Text.UTF8Encoding]::new($false))
+        $oldLog = $env:WUFW_LOG; $env:WUFW_LOG = $log
+        try {
+            $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json log summary --source file --window 3600 | Out-String
+            $obj = $raw | ConvertFrom-Json
+        }
+        finally { $env:WUFW_LOG = $oldLog }
+        $LASTEXITCODE -eq 0 -and $obj.ok -and $obj.data.totals.total -eq 2 -and
+        $obj.data.totals.inbound.dropped -eq 1 -and $obj.data.totals.outbound.allowed -eq 1 -and
+        @($obj.data.topFlows).Count -eq 2 -and @($obj.data.topFlows.port) -contains '445' -and
+        @($obj.data.topFlows.service) -contains 'SMB' -and @($obj.data.alerts).Count -eq 0
+    }
+    Test-Check 'log summary humano imprime tabela de fluxos' {
+        $log = Join-Path $testData 'summary-firewall.log'
+        $oldLog = $env:WUFW_LOG; $env:WUFW_LOG = $log
+        try { $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main log summary --source file --window 3600 2>&1 | Out-String }
+        finally { $env:WUFW_LOG = $oldLog }
+        $LASTEXITCODE -eq 0 -and $out -match 'ORIGEM' -and $out -match '445' -and
+        $out -match 'SMB' -and $out -match 'IN '
+    }
+    Test-Check 'log tail aceita listas de portas, protocolos e exclusão' {
+        $log = Join-Path $testData 'summary-firewall.log'
+        $oldLog = $env:WUFW_LOG; $env:WUFW_LOG = $log
+        try {
+            $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json log tail --source file --port 80,443,445 --proto tcp,udp --not-port 53 --lines 10 | Out-String
+            $obj = $raw | ConvertFrom-Json
+        }
+        finally { $env:WUFW_LOG = $oldLog }
+        $LASTEXITCODE -eq 0 -and $obj.data.returned -eq 2
+    }
+    Test-Check 'opções de contexto do monitor são recusadas fora dele' {
+        $app = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main log tail --app chrome 2>&1 | Out-String
+        $appExit = $LASTEXITCODE
+        $record = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main log tail --record x.jsonl 2>&1 | Out-String
+        $recordExit = $LASTEXITCODE
+        $appExit -eq 1 -and $app -match 'exige --source etw' -and
+        $recordExit -eq 1 -and $record -match 'exclusivo do monitor'
+    }
+    Test-Check 'ajuda do monitor documenta visões, drill-down e summary' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help monitor | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match 'VISÕES' -and $out -match 'fluxos' -and
+        $out -match '--record' -and $out -match 'log summary' -and $out -match 'nunca aplica'
+    }
+    Test-Check 'acessibilidade por NO_COLOR cobre ferramenta e instaladores' {
+        $source = Get-Content -LiteralPath $main -Raw -Encoding UTF8
+        $installer = Get-Content -LiteralPath (Join-Path $root 'install.ps1') -Raw -Encoding UTF8
+        $uninstaller = Get-Content -LiteralPath (Join-Path $root 'uninstall.ps1') -Raw -Encoding UTF8
+        $source -match "GetEnvironmentVariable\('NO_COLOR'\)" -and
+        $installer -match "GetEnvironmentVariable\('NO_COLOR'\)" -and
+        $uninstaller -match "GetEnvironmentVariable\('NO_COLOR'\)"
+    }
+    Test-Check 'instalador mantém autoteste detalhado somente em falha' {
+        $installer = Get-Content -LiteralPath (Join-Path $root 'install.ps1') -Raw -Encoding UTF8
+        $installer -match 'Validando o pacote em ambiente temporário' -and
+        $installer -match 'Validação interna: aprovada' -and
+        $installer -match '\$selfTestOutput' -and $installer -notmatch 'self-test\s*\|\s*Out-Host'
+    }
+    Test-Check 'auditoria UX documenta critérios, automação e limites' {
+        $ux = Get-Content -LiteralPath (Join-Path $root 'UX-REVIEW.md') -Raw -Encoding UTF8
+        $ux -match 'Resultado da auditoria' -and $ux -match 'Acessibilidade' -and
+        $ux -match 'Não interatividade' -and $ux -match 'Limites deliberados' -and
+        $ux -match 'Verificação contra regressões'
+    }
+}
+finally {
+    $env:ProgramData = $oldProgramData
+    if (Test-Path -LiteralPath $testData) {
+        $full = [IO.Path]::GetFullPath($testData)
+        $temp = [IO.Path]::GetFullPath($env:TEMP)
+        if (-not $full.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) { throw 'limpeza de teste recusada.' }
+        Remove-Item -LiteralPath $full -Recurse -Force
+    }
+}
+
+Write-Host "`nResultado externo: $pass ok, $fail falha(s)"
+if ($fail -gt 0) { exit 1 }
+exit 0
