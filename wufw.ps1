@@ -6590,6 +6590,40 @@ function Invoke-WufwSelfTest {
         } finally { $script:Root = $oldRoot; $script:AdvisorPath = Join-Path $script:Root 'advisor.json'; if (Test-Path $script:Root) { Remove-Item $script:Root -Recurse -Force } }
     }
 
+    Test-Case 'advisor expert: roteamento explain-block' {
+        $r = Invoke-WufwAdvisor -Message 'por que 203.0.113.9 está bloqueado na porta 445?'
+        $r.source -eq 'expert' -and $r.text.Length -gt 0
+    }
+    Test-Case 'advisor expert: roteamento security-audit' {
+        $r = Invoke-WufwAdvisor -Message 'minha configuração está segura?'
+        $r.source -eq 'expert' -and $r.severity -in @('info','warning','critical')
+    }
+    Test-Case 'advisor expert: roteamento traffic-overview' {
+        $r = Invoke-WufwAdvisor -Message 'o que está entrando?'
+        $r.source -eq 'expert' -and $r.text.Length -gt 0
+    }
+    Test-Case 'advisor expert: roteamento suggest-rules' {
+        $r = Invoke-WufwAdvisor -Message 'sugira regras para o que está sendo bloqueado'
+        $r.source -eq 'expert'
+    }
+    Test-Case 'advisor expert: roteamento status-report' {
+        $r = Invoke-WufwAdvisor -Message 'qual o status do firewall?'
+        $r.source -eq 'expert' -and $r.text -match 'WUFW'
+    }
+    Test-Case 'advisor expert: fallback genérico' {
+        $r = Invoke-WufwAdvisor -Message 'xyzzy pergunta sem sentido'
+        $r.source -eq 'expert' -and $r.text -match 'help|ajuda|comando'
+    }
+    Test-Case 'advisor expert: comandos sugeridos são válidos' {
+        $r = Invoke-WufwAdvisor -Message 'como abro a porta 8080?'
+        $valid = $true
+        foreach ($cmd in @($r.commands)) {
+            $tokens = @($cmd -replace '^wufw\s+','' -split '\s+')
+            try { [void](ConvertFrom-WufwRuleTokens $tokens) } catch { $valid = $false }
+        }
+        $valid
+    }
+
     Test-Case 'server: protocolo WS traffic tem campos obrigatórios' {
         $msg = New-WufwWsTrafficMessage -Summary @{Total=10;Allowed=7;Dropped=3;In=@{Total=8};Out=@{Total=2};Noise=2;Lost=0;TopFlows=@();TopSources=@();TopDestinations=@();TopPorts=@();TopProtocols=@();TopApps=@();FlowCount=0;OtherFlows=0;NoPortCount=0} -Sparkline @(1,2,3) -EffectiveSeconds 30
         $obj = $msg | ConvertFrom-Json

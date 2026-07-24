@@ -226,3 +226,404 @@ function Invoke-WufwAdvisorCommand {
         }
     }
 }
+
+# ---------------------------------------------------------------------------
+# Motor do Consultor — Expert System + LLM Adapter
+# ---------------------------------------------------------------------------
+
+function Invoke-WufwAdvisor {
+    <#
+    .SYNOPSIS
+        Motor principal do Consultor WUFW — responde perguntas sobre o firewall.
+    .DESCRIPTION
+        Tenta LLM (se configurado) e cai para expert system offline.
+        Retorna [ordered]@{ text; commands; tables; severity; source }
+    .PARAMETER Message
+        Pergunta do usuário em linguagem natural.
+    .PARAMETER AiEndpoint
+        URL do endpoint LLM (opcional; se omitido, tenta advisor.json).
+    .PARAMETER AiKey
+        Chave de API (opcional; se omitido, tenta decifrar de advisor.json).
+    #>
+    param([string]$Message, [string]$AiEndpoint = $null, [string]$AiKey = $null)
+
+    # Se AiEndpoint não foi passado, tenta advisor.json
+    if (-not $AiEndpoint) {
+        $config = $null
+        try { $config = Get-WufwAdvisorConfig } catch { }
+        if ($config) {
+            $AiEndpoint = $config.endpoint
+            try { $AiKey = Get-WufwAdvisorDecryptedKey } catch { $AiKey = $null }
+        }
+    }
+
+    # Camada 2: LLM (se configurado)
+    if ($AiEndpoint) {
+        try {
+            $result = Invoke-WufwAdvisorLlm -Message $Message -Endpoint $AiEndpoint -Key $AiKey
+            if ($result) { return $result }
+        } catch { }
+        # Fallback para expert system
+    }
+
+    # Camada 1: Expert system (sempre disponível)
+    return (Invoke-WufwAdvisorExpert -Message $Message)
+}
+
+function Invoke-WufwAdvisorExpert {
+    <#
+    .SYNOPSIS
+        Expert system offline — analisa a intenção e responde com dados locais.
+    #>
+    param([string]$Message)
+    $msg = $Message.ToLowerInvariant()
+
+    # Classificação por regex (10 intenções, ordem importa)
+    $intent = if ($msg -match 'por\s+que.*bloquead|why.*block|motivo.*drop') { 'explain-block' }
+        elseif ($msg -match 'segur|audit|vulnerab|risco|secure|safe') { 'security-audit' }
+        elseif ($msg -match 'entrando|tráfego|traffic|drops|bloqueios|o que') { 'traffic-overview' }
+        elseif ($msg -match 'sugest|recomend|o que abrir|suggest|recommend') { 'suggest-rules' }
+        elseif ($msg -match 'qual regra|which rule|match') { 'find-rule' }
+        elseif ($msg -match 'relat[óo]rio|report|exportar') { 'generate-report' }
+        elseif ($msg -match 'como\s+fa[çc]o|comando\s+para|how\s+to|command|abro|abrir|libero|liberar') { 'how-to' }
+        elseif ($msg -match 'status|estado|ativo|inativo') { 'status-report' }
+        elseif ($msg -match 'tempor[áa]ria|expira|temporary|expire') { 'temporary-info' }
+        else { 'generic-help' }
+
+    # Coleta estado atual (pode falhar em testes sem store)
+    $state = $null
+    try { $state = Get-WufwState } catch { }
+
+    switch ($intent) {
+        'explain-block' {
+            $ip = $null; $port = $null
+            if ($Message -match '(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})') { $ip = $Matches[1] }
+            if ($Message -match 'porta\s+(\d+)|port\s+(\d+)') { $port = if ($Matches[1]) { $Matches[1] } else { $Matches[2] } }
+            $lines = [System.Collections.ArrayList]::new()
+            if ($ip -and $port) {
+                [void]$lines.Add("**Análise do bloqueio: $ip porta $port**")
+                [void]$lines.Add('')
+                $wufwAction = 'desconhecido'
+                if ($state) {
+                    $defaultIn = $state.defaults.incoming
+                    $wufwAction = if ($defaultIn -eq 'allow') { 'permitido' } else { 'bloqueado' }
+                    $found = $false
+                    foreach ($r in @($state.rules)) {
+                        $rs = ConvertTo-WufwRuleString $r
+                        if ($rs -match "port\s+$port\b") {
+                            $wufwAction = if ($r.action -in @('deny','reject')) { 'bloqueado por regra' } else { 'permitido por regra' }
+                            $found = $true; break
+                        }
+                    }
+                    if (-not $found) {
+                        [void]$lines.Add("Nenhuma regra WUFW específica casa com a porta $port.")
+                        [void]$lines.Add("Ação padrão de entrada: $defaultIn → tráfego $wufwAction pelo padrão.")
+                    }
+                } else {
+                    [void]$lines.Add('Estado do firewall não disponível; verifique com: wufw status')
+                }
+                [void]$lines.Add('')
+                [void]$lines.Add("Para permitir esta conexão: wufw allow in from $ip to any port $port proto tcp")
+                [void]$lines.Add('Sempre revise com --dry-run antes de aplicar.')
+                $commands = @("wufw allow in from $ip to any port $port proto tcp")
+                return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+            }
+            [void]$lines.Add('Para analisar um bloqueio, informe o IP de origem e a porta.')
+            return [ordered]@{ text = ($lines -join "`n"); commands = @(); tables = $null; severity = 'info'; source = 'expert' }
+        }
+        'security-audit' {
+            $lines = [System.Collections.ArrayList]::new()
+            $severity = 'info'
+            $audit = $null
+            try { if ($state) { $audit = Get-WufwDeepAudit $state } } catch { }
+            if ($audit) {
+                $issueCount = @($audit.issues).Count
+                if ($issueCount -gt 0) {
+                    $severity = 'warning'
+                    [void]$lines.Add("**Auditoria: $issueCount problema(s)**")
+                    [void]$lines.Add('')
+                    foreach ($iss in @($audit.issues)) {
+                        [void]$lines.Add("- $($iss.type) [$($iss.severity)]: $($iss.count)")
+                    }
+                } else {
+                    [void]$lines.Add('**Auditoria: nenhum problema encontrado**')
+                }
+                [void]$lines.Add('')
+                $tmpCount = $audit.temporary.count
+                if ($tmpCount -gt 0) { [void]$lines.Add("Regras temporárias: $tmpCount") }
+                [void]$lines.Add('Para diagnóstico completo: wufw doctor --deep')
+            } else {
+                [void]$lines.Add('Não foi possível executar a auditoria.')
+                [void]$lines.Add('Verifique o estado com: wufw status')
+            }
+            return [ordered]@{ text = ($lines -join "`n"); commands = @('wufw doctor --deep'); tables = $null; severity = $severity; source = 'expert' }
+        }
+        'traffic-overview' {
+            $lines = [System.Collections.ArrayList]::new()
+            [void]$lines.Add('**Visão geral do tráfego**')
+            [void]$lines.Add('')
+            if ($state) {
+                $enabled = if ($state.enabled) { 'ativo' } else { 'inativo' }
+                [void]$lines.Add("WUFW: $enabled · padrão entrada: $($state.defaults.incoming) · saída: $($state.defaults.outgoing)")
+                [void]$lines.Add("Regras: $(@($state.rules).Count) · logging: $($state.logging)")
+                [void]$lines.Add('')
+            }
+            [void]$lines.Add('Para monitorar tráfego:')
+            [void]$lines.Add('  wufw monitor          ← painel TUI')
+            [void]$lines.Add('  wufw log summary      ← resumo do log')
+            [void]$lines.Add('  wufw log summary --drops  ← só bloqueios')
+            $commands = @('wufw log summary', 'wufw log summary --drops')
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+        }
+        'suggest-rules' {
+            $lines = [System.Collections.ArrayList]::new()
+            [void]$lines.Add('**Sugestão de regras**')
+            [void]$lines.Add('')
+            [void]$lines.Add('Para analisar tráfego bloqueado e sugerir regras:')
+            [void]$lines.Add('  wufw suggest --drops')
+            [void]$lines.Add('')
+            [void]$lines.Add('O comando analisa o log e sugere regras allow para tráfego legítimo bloqueado.')
+            [void]$lines.Add('Use --dry-run para validar antes de aplicar.')
+            $commands = @('wufw suggest --drops')
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+        }
+        'find-rule' {
+            $lines = [System.Collections.ArrayList]::new()
+            if ($state) {
+                [void]$lines.Add("**Regras declaradas ($(@($state.rules).Count)):**")
+                [void]$lines.Add('')
+                $i = 1
+                foreach ($r in @($state.rules)) {
+                    $rs = ConvertTo-WufwRuleString $r
+                    $exp = if ($r.expiresAt) { " [expira: $($r.expiresAt)]" } else { '' }
+                    [void]$lines.Add("  #$i  $rs$exp")
+                    $i++
+                }
+            } else {
+                [void]$lines.Add('Estado do firewall não disponível.')
+            }
+            [void]$lines.Add('')
+            [void]$lines.Add('Para detalhes: wufw show')
+            $commands = @('wufw show', 'wufw status verbose')
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+        }
+        'generate-report' {
+            $lines = [System.Collections.ArrayList]::new()
+            [void]$lines.Add('**Relatório de auditoria WUFW**')
+            [void]$lines.Add('')
+            if ($state) {
+                [void]$lines.Add("Gerado: $([DateTimeOffset]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss UTC'))")
+                [void]$lines.Add("Regras: $(@($state.rules).Count) · Status: $(if ($state.enabled) { 'ATIVO' } else { 'INATIVO' })")
+                [void]$lines.Add("Padrão entrada: $($state.defaults.incoming) | saída: $($state.defaults.outgoing)")
+                [void]$lines.Add("Logging: $($state.logging)")
+                $audit = $null
+                try { $audit = Get-WufwDeepAudit $state } catch { }
+                if ($audit) {
+                    [void]$lines.Add("Problemas: $(@($audit.issues).Count)")
+                    foreach ($iss in @($audit.issues)) { [void]$lines.Add("  - $($iss.type) [$($iss.severity)]: $($iss.count)") }
+                }
+            } else { [void]$lines.Add('Estado não disponível.') }
+            [void]$lines.Add('')
+            [void]$lines.Add('Relatório completo: wufw doctor --deep')
+            $commands = @('wufw doctor --deep', 'wufw export relatorio.json')
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+        }
+        'how-to' {
+            $lines = [System.Collections.ArrayList]::new()
+            $port = $null; $proto = 'tcp'
+            if ($msg -match 'porta\s+(\d+)|port\s+(\d+)') { $port = if ($Matches[1]) { $Matches[1] } else { $Matches[2] } }
+            if ($msg -match 'udp') { $proto = 'udp' }
+            if ($port) {
+                [void]$lines.Add("**Como abrir a porta $port ($proto)**")
+                [void]$lines.Add('')
+                [void]$lines.Add("Para permitir tráfego de entrada na porta ${port}:")
+                [void]$lines.Add("  wufw allow in to any port $port/$proto")
+                [void]$lines.Add('')
+                [void]$lines.Add('Se precisar restringir a origem:')
+                [void]$lines.Add("  wufw allow in from IP_ORIGEM to any port $port/$proto")
+                [void]$lines.Add('')
+                [void]$lines.Add('Sempre use --dry-run primeiro:')
+                [void]$lines.Add("  wufw --dry-run allow in to any port $port/$proto")
+                [void]$lines.Add('')
+                [void]$lines.Add('No Windows, reject vira drop silencioso (sem RST).')
+                $commands = @("wufw allow in to any port $port/$proto")
+            } else {
+                [void]$lines.Add('**Como usar o WUFW**')
+                [void]$lines.Add('')
+                [void]$lines.Add('Comandos úteis:')
+                [void]$lines.Add('  wufw status')
+                [void]$lines.Add('  wufw allow in to any port 80/tcp')
+                [void]$lines.Add('  wufw deny in from IP to any')
+                [void]$lines.Add('  wufw doctor --fix')
+                [void]$lines.Add('  wufw help')
+                $commands = @('wufw help')
+            }
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+        }
+        'status-report' {
+            $lines = [System.Collections.ArrayList]::new()
+            if ($state) {
+                $enabled = if ($state.enabled) { 'ATIVO' } else { 'INATIVO' }
+                [void]$lines.Add("**WUFW: $enabled**")
+                [void]$lines.Add('')
+                [void]$lines.Add("Padrão entrada: $($state.defaults.incoming)")
+                [void]$lines.Add("Padrão saída: $($state.defaults.outgoing)")
+                [void]$lines.Add("Regras: $(@($state.rules).Count)")
+                [void]$lines.Add("Logging: $($state.logging)")
+                [void]$lines.Add("Geração: $($state.generation)")
+                $drift = $null
+                try { $drift = Test-WufwDrift $state } catch { }
+                if ($null -ne $drift) {
+                    [void]$lines.Add("Drift: $(if ($drift) { 'SIM — execute wufw doctor --fix' } else { 'nenhum' })")
+                } else {
+                    [void]$lines.Add('Drift: não verificado (sem elevação)')
+                }
+                $temps = @(Get-WufwTemporaryRules $state)
+                if ($temps.Count -gt 0) {
+                    $nextExp = Get-WufwNextTemporaryExpiration $state
+                    [void]$lines.Add("Temporárias: $($temps.Count)$(if ($nextExp) { ", próxima: $nextExp" })")
+                }
+            } else {
+                [void]$lines.Add('WUFW: estado não disponível')
+            }
+            $commands = @('wufw status verbose')
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+        }
+        'temporary-info' {
+            $lines = [System.Collections.ArrayList]::new()
+            if ($state) {
+                $temps = @(Get-WufwTemporaryRules $state)
+                if ($temps.Count -gt 0) {
+                    [void]$lines.Add("**Regras temporárias: $($temps.Count)**")
+                    [void]$lines.Add('')
+                    foreach ($t in $temps) {
+                        $rs = ConvertTo-WufwRuleString $t
+                        $exp = if ($t.expiresAt) { " (expira: $($t.expiresAt))" } else { '' }
+                        [void]$lines.Add("  - $rs$exp")
+                    }
+                    $nextExp = Get-WufwNextTemporaryExpiration $state
+                    if ($nextExp) { [void]$lines.Add(''); [void]$lines.Add("Próxima expiração: $nextExp") }
+                } else {
+                    [void]$lines.Add('Nenhuma regra temporária ativa.')
+                }
+            } else {
+                [void]$lines.Add('Estado não disponível.')
+            }
+            [void]$lines.Add('')
+            [void]$lines.Add('Para gerenciar: wufw temporary list | extend | revoke')
+            $commands = @('wufw temporary list')
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+        }
+        default {
+            # generic-help
+            $lines = [System.Collections.ArrayList]::new()
+            [void]$lines.Add('**Consultor WUFW — como posso ajudar?**')
+            [void]$lines.Add('')
+            [void]$lines.Add('Pergunte sobre:')
+            [void]$lines.Add('  - "por que X está bloqueado na porta Y?"')
+            [void]$lines.Add('  - "minha configuração está segura?"')
+            [void]$lines.Add('  - "o que está entrando?"')
+            [void]$lines.Add('  - "como abro a porta X?"')
+            [void]$lines.Add('  - "qual o status do firewall?"')
+            [void]$lines.Add('')
+            if ($state) {
+                $enabled = if ($state.enabled) { 'ATIVO' } else { 'INATIVO' }
+                [void]$lines.Add("WUFW $enabled · $(@($state.rules).Count) regras · logging $($state.logging)")
+            }
+            [void]$lines.Add('Comandos úteis: wufw help | wufw status | wufw doctor')
+            $commands = @('wufw help', 'wufw status', 'wufw doctor')
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+        }
+    }
+}
+
+$script:WufwLlmCallTimestamps = [System.Collections.ArrayList]::new()
+
+function Invoke-WufwAdvisorLlm {
+    <#
+    .SYNOPSIS
+        Adapter para LLM OpenAI-compatible (Ollama, OpenAI, Azure, LM Studio).
+    .DESCRIPTION
+        Envia a mensagem com system prompt contextualizado e valida a resposta.
+        Rate-limited a 10 chamadas/minuto. Fallback retorna $null.
+    #>
+    param([string]$Message, [string]$Endpoint, [string]$Key = $null)
+
+    # Rate limiting: max 10 chamadas/minuto
+    $now = [DateTimeOffset]::UtcNow
+    $cutoff = $now.AddSeconds(-60)
+    $script:WufwLlmCallTimestamps = [System.Collections.ArrayList]@(
+        @($script:WufwLlmCallTimestamps) | Where-Object { $_ -gt $cutoff }
+    )
+    if ($script:WufwLlmCallTimestamps.Count -ge 10) {
+        return [ordered]@{
+            text     = 'Limite de consultas IA atingido (10/min). Usando análise offline.'
+            commands = @()
+            tables   = $null
+            severity = 'info'
+            source   = 'expert'
+        }
+    }
+    [void]$script:WufwLlmCallTimestamps.Add($now)
+
+    # Coleta contexto para system prompt
+    $state = $null
+    try { $state = Get-WufwState } catch { }
+    $stateLines = @()
+    if ($state) {
+        $stateLines += "enabled: $(if ($state.enabled) { 'true' } else { 'false' })"
+        $stateLines += "defaults: incoming=$($state.defaults.incoming), outgoing=$($state.defaults.outgoing)"
+        $stateLines += "logging: $($state.logging)"
+        $stateLines += "regras: $(@($state.rules).Count) declaradas"
+        foreach ($r in @($state.rules)) { $stateLines += "  - $(ConvertTo-WufwRuleString $r)" }
+    }
+    $systemPrompt = @"
+Voce e o Consultor WUFW, assistente especialista em firewall Windows.
+Responda em portugues brasileiro. Seja conciso e pratico.
+
+COMANDOS DISPONIVEIS:
+wufw allow|deny|reject|limit ...     gerenciar regras
+wufw status [verbose|numbered]       ver estado
+wufw show [filtros]                  ver regras
+wufw doctor [--fix] [--deep]         diagnostico
+wufw explain in|out ...              explicar fluxo
+wufw suggest [filtros]               sugerir regras
+wufw temporary list|extend|revoke    regras temporarias
+wufw logging off|low|medium|high     configurar log
+wufw harden incoming|outgoing|all    fortalecer
+wufw monitor                         painel em tempo real
+wufw --dashboard                     painel web
+
+ESTADO ATUAL:
+$($stateLines -join "`n")
+
+REGRAS DE SEGURANCA:
+- NUNCA sugira comandos que nao existam na referencia acima.
+- NUNCA execute mutacoes. Apenas sugira comandos.
+- Sempre avise sobre --dry-run antes de mutacoes.
+- reject vira drop silencioso no Windows; avise.
+"@
+    $body = @{
+        messages    = @(@{ role = 'system'; content = $systemPrompt }, @{ role = 'user'; content = $Message })
+        temperature = 0.3
+        max_tokens  = 1024
+    }
+    $headers = @{ 'Content-Type' = 'application/json' }
+    if ($Key) { $headers['Authorization'] = "Bearer $Key" }
+    try {
+        $response = Invoke-RestMethod -Uri "$Endpoint/chat/completions" -Method Post -Headers $headers `
+            -Body ($body | ConvertTo-Json -Depth 6) -TimeoutSec 15 -ErrorAction Stop
+        $responseText = "$($response.choices[0].message.content)"
+        if ([string]::IsNullOrWhiteSpace($responseText)) { return $null }
+        $commands = @()
+        foreach ($m in [regex]::Matches($responseText, 'wufw\s+(allow|deny|reject|limit|insert|prepend|delete|default|logging|enable|disable|reload|harden|unharden|doctor|explain|temporary|learn|cleanup|snapshot|init|suggest|app|etw|log|monitor|status|show|reset|validate|diff|export|apply|import|recovery|confirm|rollback)\b[^\n]*')) {
+            $cmd = $m.Value.Trim()
+            $tokens = @($cmd -replace '^wufw\s+', '' -split '\s+')
+            try { [void](ConvertFrom-WufwRuleTokens $tokens); $commands += $cmd } catch { }
+        }
+        return [ordered]@{ text = $responseText; commands = $commands; tables = $null; severity = 'info'; source = 'llm' }
+    } catch {
+        return $null
+    }
+}
+
