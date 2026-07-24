@@ -4756,7 +4756,7 @@ function Get-WufwSparkline {
 # ---------------------------------------------------------------------------
 
 function Get-WufwLogSummary {
-    param($Entries, [int]$Top = 10, [bool]$IncludeNoise = $true)
+    param($Entries, [int]$Top = 20, [bool]$IncludeNoise = $true)
 
     $list = @($Entries)
     $sources = @{}; $dests = @{}; $ports = @{}; $flows = @{}; $protos = @{}; $apps = @{}
@@ -5463,7 +5463,7 @@ function Invoke-WufwMonitor {
         Started = $started; Total = 0; Allowed = 0; Dropped = 0; Lost = 0
         Flows = @{}; Alerts = [Collections.Generic.List[string]]::new()
     }
-    $summary = Get-WufwLogSummary -Entries @() -Top 12
+    $summary = Get-WufwLogSummary -Entries @() -Top 20
 
     $combineLabels = {
         param($A, $B)
@@ -5533,7 +5533,12 @@ function Invoke-WufwMonitor {
             if ($runtimeFilter) { $visible = @($visible | Where-Object { Test-WufwLogFilter $_ $runtimeFilter }) }
             if ($view.DropsOnly) { $visible = @($visible | Where-Object { $_.Action -ne 'ALLOW' }) }
             elseif ($view.AllowsOnly) { $visible = @($visible | Where-Object { $_.Action -ne 'DROP' }) }
-            $summary = Get-WufwLogSummary -Entries $visible -Top 12 -IncludeNoise:$view.ShowNoise
+            # Até 20 linhas por visão, limitado pela altura real do console para
+            # o rodapé e os alertas nunca serem cortados; o detalhe reserva espaço.
+            $screenH = 25
+            try { $screenH = [Console]::WindowHeight } catch { }
+            $rowBudget = [Math]::Max(5, [Math]::Min(20, $screenH - 14 - $(if ($view.Detail) { 9 } else { 0 })))
+            $summary = Get-WufwLogSummary -Entries $visible -Top $rowBudget -IncludeNoise:$view.ShowNoise
 
             $tickAlerts = @(Get-WufwMonitorAlerts $visible)
             foreach ($src in @(Get-WufwNewExternalSources $visible $knownSources)) {
@@ -5745,7 +5750,7 @@ function Invoke-WufwLogSummaryCommand {
         $windowed = @($matched | Where-Object { -not $_.Time -or $_.Time -ge $cutoff })
     }
 
-    $topLimit = if ($null -eq $Filter.Top) { 10 } elseif ([int]$Filter.Top -eq 0) { 2147483647 } else { [int]$Filter.Top }
+    $topLimit = if ($null -eq $Filter.Top) { 20 } elseif ([int]$Filter.Top -eq 0) { 2147483647 } else { [int]$Filter.Top }
     $sum = Get-WufwLogSummary -Entries $windowed -Top $topLimit -IncludeNoise $false
     $alerts = @(Get-WufwMonitorAlerts $windowed)
     $rowsOut = {
@@ -5762,7 +5767,7 @@ function Invoke-WufwLogSummaryCommand {
         source = $Filter.Source; path = $path
         examined = $all.Count; matched = $matched.Count
         windowSeconds = $Filter.Window; windowed = $windowed.Count
-        top = $(if ($null -eq $Filter.Top) { 10 } else { [int]$Filter.Top })
+        top = $(if ($null -eq $Filter.Top) { 20 } else { [int]$Filter.Top })
         flowCount = $sum.FlowCount
         totals = [ordered]@{
             total = $sum.Total; allowed = $sum.Allowed; dropped = $sum.Dropped
@@ -6875,7 +6880,7 @@ LOGGING
   summary produz a mesma agregação do painel monitor (fluxos, origens,
   destinos, portas, protocolos, aplicações e alertas) em leitura finita,
   com --json para automação. A janela é relativa ao evento mais recente.
-  --top N controla o tamanho das listas (padrão 10); --top 0 devolve todas
+  --top N controla o tamanho das listas (padrão 20); --top 0 devolve todas
   as linhas — no JSON isso entrega a agregação completa, sem corte de tela.
 "@
         monitor = @"

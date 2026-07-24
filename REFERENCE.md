@@ -594,7 +594,7 @@ Filtros compartilhados por `log tail`, `log follow`, `log summary` e `monitor`:
 | `--lines N` | 1–100000; padrão 50 |
 | `--window N` | 5–86400 s; padrão 60 |
 | `--interval N` | 1–60 s; padrão 2 |
-| `--top N` | Somente `log summary`; tamanho das listas (padrão 10); `0` = todas as linhas |
+| `--top N` | Somente `log summary`; tamanho das listas (padrão 20); `0` = todas as linhas |
 | `--source file\|etw` | `file` é padrão |
 | `--auto-enable` | Somente ETW; não é aceito por `suggest` |
 | `--record ARQ.jsonl` | Somente `monitor`; grava cada evento filtrado em JSON Lines |
@@ -608,7 +608,8 @@ porta são exibidos entre colchetes (`[fe80::1]:53`).
 O painel `monitor` abre na visão de fluxos (origem → destino:porta/proto com
 nome de serviço) e possui seis visões: `1` fluxos, `2` origens, `3` destinos,
 `4` portas, `5` protocolos por direção, `6` aplicações (somente ETW); `s`
-cicla. `↑`/`↓` selecionam, `Enter` abre o detalhe do fluxo (classe do
+cicla. Cada visão lista até 20 linhas, ajustadas à altura real do console
+para o rodapé e os alertas nunca serem cortados. `↑`/`↓` selecionam, `Enter` abre o detalhe do fluxo (classe do
 endereço, regra declarada provável, processo escutando na porta local) e, no
 detalhe, `Enter` aplica o fluxo como filtro instantâneo; `r` mostra a regra
 sugerida — o monitor nunca aplica regras. `f` abre filtro em runtime com a
@@ -631,7 +632,7 @@ nova na janela.
 direção, fluxos, origens, destinos, portas, protocolos, aplicações e alertas.
 A janela é relativa ao evento mais recente, útil para logs históricos. Com
 `--json`, devolve tudo no envelope padrão — é o caminho para scripts e CI.
-`--top N` controla o tamanho das listas (padrão 10) e `--top 0` devolve todas
+`--top N` controla o tamanho das listas (padrão 20) e `--top 0` devolve todas
 as linhas: no JSON isso entrega a agregação completa de fluxos (`flowCount`
 informa o total distinto), já que arquivo e automação não têm altura de tela.
 

@@ -490,7 +490,8 @@ Filtros compartilhados por `tail`, `follow`, `summary` e `monitor`:
 
 O painel `monitor` abre na visão de fluxos (origem → destino:porta/proto com
 nome de serviço) e tem seis visões nas teclas `1`–`6` (fluxos, origens,
-destinos, portas, protocolos, aplicações ETW); `s` cicla. `↑`/`↓` e `Enter`
+destinos, portas, protocolos, aplicações ETW); `s` cicla. Cada visão lista
+até 20 linhas, ajustadas à altura do console. `↑`/`↓` e `Enter`
 abrem o detalhe do fluxo — classe do endereço, regra declarada provável,
 processo escutando na porta — e `r` mostra a regra sugerida pronta para copiar;
 o monitor nunca aplica regras. `f` filtra em runtime com a mesma sintaxe da
