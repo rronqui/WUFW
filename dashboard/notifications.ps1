@@ -38,7 +38,9 @@ function Test-WufwInQuietHours {
 function Test-WufwShouldNotify {
     param($Alert, $Config, [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
     $type = "$($Alert.Type)"
-    if ($Config.notifications -and $Config.notifications.Contains($type) -and -not [bool]$Config.notifications[$type]) { return $false }
+    # Alerts usam 'newsource'; a config persiste 'newExternalSource'.
+    $configKey = if ($type -eq 'newsource') { 'newExternalSource' } else { $type }
+    if ($Config.notifications -and $Config.notifications.Contains($configKey) -and -not [bool]$Config.notifications[$configKey]) { return $false }
     if (Test-WufwInQuietHours -Config $Config -Now $Now) { return $false }
     $key = "$type|$($Alert.Source)"
     if ($script:WufwNotifiedAlerts.ContainsKey($key)) {

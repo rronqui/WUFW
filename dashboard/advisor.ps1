@@ -472,7 +472,9 @@ function Invoke-WufwAdvisorExpert {
                 [void]$lines.Add("Logging: $($state.logging)")
                 [void]$lines.Add("Geração: $($state.generation)")
                 $drift = $null
-                try { $drift = Test-WufwDrift $state } catch { }
+                if (Test-WufwAdmin) {
+                    try { $drift = [bool](Test-WufwDrift $state) } catch { $drift = $null }
+                }
                 if ($null -ne $drift) {
                     [void]$lines.Add("Drift: $(if ($drift) { 'SIM — execute wufw doctor --fix' } else { 'nenhum' })")
                 } else {

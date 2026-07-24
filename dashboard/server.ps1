@@ -393,7 +393,7 @@ function Invoke-WufwWsHandleMessage {
                             if ($suggest) { $detail.data.suggested = $suggest }
                         }
                         if (Get-Command -Name 'Get-WufwListeningProcess' -ErrorAction SilentlyContinue) {
-                            $lp = Get-WufwListeningProcess -Port "$($row.port)" -Protocol "$($row.proto)"
+                            $lp = Get-WufwListeningProcess -Port "$($row.port)" -Proto "$($row.proto)"
                             if ($lp) { $detail.data.listening = $lp }
                         }
                     }
@@ -827,9 +827,26 @@ function Invoke-WufwDashboardTick {
     # Reader incremental (file tail), criado uma vez
     if (-not $Shared.Reader) {
         try {
-            $filter = @{ Source = 'file' }
-            $Shared.Reader = New-WufwTrafficReader -Filter $filter -FromEnd:$true
-            $Shared.LogAccessible = $true
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Stop'
+            try {
+                $filter = @{ Source = 'file' }
+                $Shared.Reader = New-WufwTrafficReader -Filter $filter -FromEnd:$true
+                # Prova de acesso real: Test-Path em pfirewall.log pode só emitir
+                # erro não-terminante sob ACL restrita.
+                foreach ($path in @(Get-WufwLogFiles)) {
+                    if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) { continue }
+                    $fs = [System.IO.File]::Open(
+                        $path,
+                        [System.IO.FileMode]::Open,
+                        [System.IO.FileAccess]::Read,
+                        ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+                    )
+                    $fs.Dispose()
+                }
+                $Shared.LogAccessible = $true
+            }
+            finally { $ErrorActionPreference = $prevEap }
         }
         catch {
             $Shared.LogAccessible = $false
@@ -841,8 +858,13 @@ function Invoke-WufwDashboardTick {
     $newEntries = @()
     if ($Shared.Reader) {
         try {
-            $newEntries = @(Read-WufwTrafficEntries $Shared.Reader)
-            $Shared.LogAccessible = $true
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Stop'
+            try {
+                $newEntries = @(Read-WufwTrafficEntries $Shared.Reader)
+                $Shared.LogAccessible = $true
+            }
+            finally { $ErrorActionPreference = $prevEap }
         }
         catch {
             $Shared.LogAccessible = $false
@@ -883,9 +905,57 @@ function Invoke-WufwDashboardTick {
     elseif ($Shared.AllowsOnly) { $visible = @($visible | Where-Object { $_.Action -ne 'DROP' }) }
     if ($Shared.RuntimeFilter -and (Get-Command -Name 'ConvertFrom-WufwLogFilterArgs' -ErrorAction SilentlyContinue)) {
         try {
-            $tokens = @("$($Shared.RuntimeFilter)" -split '\s+' | Where-Object { $_ })
+            $rawTokens = @("$($Shared.RuntimeFilter)" -split '\s+' | Where-Object { $_ })
+            # Frontend envia sintaxe do monitor TUI (sem hífens): "drops port 445 proto tcp"
+            $tokens = New-Object System.Collections.ArrayList
+            $i = 0
+            while ($i -lt $rawTokens.Count) {
+                $t = "$($rawTokens[$i])".ToLowerInvariant()
+                switch ($t) {
+                    'drops'     { [void]$tokens.Add('--drops') }
+                    'allows'    { [void]$tokens.Add('--allows') }
+                    'in'        { [void]$tokens.Add('in') }
+                    'out'       { [void]$tokens.Add('out') }
+                    'port'      {
+                        if ($i + 1 -lt $rawTokens.Count) {
+                            [void]$tokens.Add('--port'); [void]$tokens.Add($rawTokens[++$i])
+                        }
+                    }
+                    'not-port'  {
+                        if ($i + 1 -lt $rawTokens.Count) {
+                            [void]$tokens.Add('--not-port'); [void]$tokens.Add($rawTokens[++$i])
+                        }
+                    }
+                    'proto'     {
+                        if ($i + 1 -lt $rawTokens.Count) {
+                            [void]$tokens.Add('--proto'); [void]$tokens.Add($rawTokens[++$i])
+                        }
+                    }
+                    'from'      {
+                        if ($i + 1 -lt $rawTokens.Count) {
+                            [void]$tokens.Add('--from'); [void]$tokens.Add($rawTokens[++$i])
+                        }
+                    }
+                    'to'        {
+                        if ($i + 1 -lt $rawTokens.Count) {
+                            [void]$tokens.Add('--to'); [void]$tokens.Add($rawTokens[++$i])
+                        }
+                    }
+                    'app'       {
+                        if ($i + 1 -lt $rawTokens.Count) {
+                            [void]$tokens.Add('--app'); [void]$tokens.Add($rawTokens[++$i])
+                        }
+                    }
+                    default {
+                        # Já no formato CLI (--drops / --port ...) ou token desconhecido
+                        if ($t.StartsWith('--') -or $t -in @('in','out')) { [void]$tokens.Add($rawTokens[$i]) }
+                        else { [void]$tokens.Add($rawTokens[$i]) }
+                    }
+                }
+                $i++
+            }
             if ($tokens.Count -gt 0) {
-                $rt = ConvertFrom-WufwLogFilterArgs $tokens
+                $rt = ConvertFrom-WufwLogFilterArgs @($tokens.ToArray())
                 $visible = @($visible | Where-Object { Test-WufwLogFilter $_ $rt })
             }
         } catch { }
@@ -1081,18 +1151,36 @@ function Start-WufwDashboard {
     Write-WufwConsole '  Pressione Ctrl+C para encerrar.' 'DarkGray'
 
     try {
+        # Uma única task de accept pendente por vez. Re-criar GetContextAsync a
+        # cada tick abandonava accepts completados pelo HTTP.sys e o cliente
+        # ficava em hang eterno (request consumido, resposta nunca enviada).
+        $ctxTask = $null
         while ($listener.IsListening) {
-            $ctxTask = $listener.GetContextAsync()
-            $waited = $ctxTask.Wait(200)
+            if ($null -eq $ctxTask) {
+                $ctxTask = $listener.GetContextAsync()
+            }
 
-            if ($waited -and $ctxTask.IsCompleted -and -not $ctxTask.IsFaulted) {
-                $context = $ctxTask.Result
+            $waited = $false
+            try { $waited = $ctxTask.Wait(200) } catch { $ctxTask = $null; continue }
+
+            if ($waited -and $ctxTask.IsCompleted -and -not $ctxTask.IsFaulted -and -not $ctxTask.IsCanceled) {
+                try {
+                    $context = $ctxTask.Result
+                }
+                catch {
+                    $ctxTask = $null
+                    continue
+                }
+                $ctxTask = $null
                 try {
                     Invoke-WufwDashboardRoute -Context $context -Shared $shared -PublicDir $publicDir -AiEndpoint $AiEndpoint
                 }
                 catch {
                     Write-WufwConsole "  Erro no request: $($_.Exception.Message)" 'DarkGray'
                 }
+            }
+            elseif ($ctxTask.IsFaulted -or $ctxTask.IsCanceled) {
+                $ctxTask = $null
             }
 
             # Poll WebSocket receives (nao bloqueia o loop HTTP)
