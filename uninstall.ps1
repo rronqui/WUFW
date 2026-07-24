@@ -59,6 +59,22 @@ if (-not $Force) {
     }
 }
 
+$dashboardPort = 8420
+try {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $dashboardPort)
+    $listener.Start()
+    $listener.Stop()
+} catch {
+    Write-SetupMessage "AVISO: a porta $dashboardPort esta em uso. O dashboard pode estar ativo." 'Yellow'
+    if (-not $Force) {
+        $answer2 = Read-Host 'Feche o dashboard e tente novamente, ou use -Force para continuar. Continuar? (s/N)'
+        if ($answer2 -notmatch '^[sSyY]$') {
+            Write-SetupMessage 'Desinstalacao cancelada.' 'Yellow'
+            exit 2
+        }
+    }
+}
+
 if ($KeepFirewallRules -and $PurgeState) {
     throw '-KeepFirewallRules não pode ser combinado com -PurgeState: as regras ficariam sem estado nem baseline de recuperação.'
 }
@@ -168,6 +184,13 @@ if ($PSCmdlet.ShouldProcess('wufw', 'Desinstalar')) {
         $expected = [IO.Path]::GetFullPath((Join-Path $env:ProgramData 'wufw'))
         if ($stateRoot -ne $expected -or $stateRoot -eq [IO.Path]::GetPathRoot($stateRoot)) { throw 'caminho de estado recusado por segurança.' }
         Remove-Item -LiteralPath $stateRoot -Recurse -Force
+
+    $historyDir = Join-Path $env:ProgramData 'wufw\history'
+    if (Test-Path -LiteralPath $historyDir) { Remove-Item -LiteralPath $historyDir -Recurse -Force -ErrorAction SilentlyContinue }
+    $advisorFile = Join-Path $env:ProgramData 'wufw\advisor.json'
+    if (Test-Path -LiteralPath $advisorFile) { Remove-Item -LiteralPath $advisorFile -Force -ErrorAction SilentlyContinue }
+    $alertsFile = Join-Path $env:ProgramData 'wufw\alerts.json'
+    if (Test-Path -LiteralPath $alertsFile) { Remove-Item -LiteralPath $alertsFile -Force -ErrorAction SilentlyContinue }
     }
 
     if (Test-Path -LiteralPath $resolvedInstall) {

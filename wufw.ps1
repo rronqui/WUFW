@@ -6670,6 +6670,80 @@ function Write-WufwHelpBlock {
     }
 }
 
+function Invoke-WufwAdvisorCommand {
+    param([string[]]$Tokens)
+    $sub = if ($Tokens.Count) { $Tokens[0].ToLowerInvariant() } else { 'show' }
+    switch ($sub) {
+        'set' {
+            $endpoint = $null; $key = $null; $model = $null
+            for ($j = 1; $j -lt $Tokens.Count; $j++) {
+                switch ($Tokens[$j].ToLowerInvariant()) {
+                    '--endpoint' { if ($j + 1 -lt $Tokens.Count) { $endpoint = $Tokens[++$j] } else { throw '--endpoint exige uma URL.' } }
+                    '--key'      { if ($j + 1 -lt $Tokens.Count) { $key = $Tokens[++$j] } else { throw '--key exige uma chave.' } }
+                    '--model'    { if ($j + 1 -lt $Tokens.Count) { $model = $Tokens[++$j] } else { throw '--model exige um nome.' } }
+                    default      { throw "parâmetro desconhecido: '$($Tokens[$j])'" }
+                }
+            }
+            if (-not $endpoint -or -not $key) { throw 'uso: wufw advisor set --endpoint URL --key CHAVE [--model NOME]' }
+            if (-not [uri]::IsWellFormedUriString($endpoint, 'Absolute')) { throw "URL inválida: '$endpoint'" }
+            try { Add-Type -AssemblyName System.Security -ErrorAction Stop } catch { }
+            $bytes = [Text.Encoding]::UTF8.GetBytes($key)
+            $protected = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, 'CurrentUser')
+            $encrypted = [Convert]::ToBase64String($protected)
+            $config = [ordered]@{
+                version = 1; endpoint = $endpoint; keyEncrypted = $encrypted
+                model = $model; configuredAt = (Get-Date).ToString('o')
+                configuredBy = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            }
+            Initialize-WufwStore
+            $tmp = "$($script:AdvisorPath).$([guid]::NewGuid().ToString('N')).tmp"
+            try {
+                [IO.File]::WriteAllText($tmp, ($config | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+                Move-Item -LiteralPath $tmp -Destination $script:AdvisorPath -Force -ErrorAction Stop
+            } finally {
+                if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+            }
+            Protect-WufwStoreAcl
+            Write-Wufw "Consultor IA configurado: $endpoint"
+            break
+        }
+        'show' {
+            if (-not (Test-Path -LiteralPath $script:AdvisorPath)) {
+                Write-Wufw 'Consultor IA: não configurado. Use: wufw advisor set --endpoint URL --key CHAVE'
+                break
+            }
+            try { $raw = Get-Content -LiteralPath $script:AdvisorPath -Raw -Encoding UTF8; $cfg = ConvertFrom-Json $raw } catch { throw "configuração corrompida: $($script:AdvisorPath)" }
+            $masked = if ($cfg.keyEncrypted) {
+                try {
+                    $protectedBytes = [Convert]::FromBase64String($cfg.keyEncrypted)
+                    $plainBytes = [Security.Cryptography.ProtectedData]::Unprotect($protectedBytes, $null, 'CurrentUser')
+                    $plain = [Text.Encoding]::UTF8.GetString($plainBytes)
+                    if ($plain.Length -ge 8) { $plain.Substring(0, 4) + '...' + $plain.Substring($plain.Length - 4) } else { '****' }
+                } catch { '(não foi possível decifrar)' }
+            } else { '(nenhuma)' }
+            if ($script:Opt.Json) {
+                $data = [ordered]@{ endpoint = $cfg.endpoint; keyConfigured = [bool]$cfg.keyEncrypted; keyMasked = $masked; model = $cfg.model; configuredAt = $cfg.configuredAt }
+                Set-WufwResultData $data
+            } else {
+                Write-Wufw "Endpoint: $($cfg.endpoint)"
+                Write-Wufw "Key: $masked"
+                Write-Wufw "Model: $(if ($cfg.model) { $cfg.model } else { '(padrão)' })"
+                Write-Wufw "Configurado em: $($cfg.configuredAt)"
+            }
+            break
+        }
+        'clear' {
+            if (-not (Test-Path -LiteralPath $script:AdvisorPath)) { Write-Wufw 'Consultor IA: não configurado.'; break }
+            if ($script:Opt.Json -or $script:Opt.Force -or (Confirm-WufwAction 'Remover configuração do Consultor IA')) {
+                Remove-Item -LiteralPath $script:AdvisorPath -Force
+                Write-Wufw 'Configuração do Consultor IA removida.' 'Yellow'
+            }
+            break
+        }
+        default { throw 'uso: wufw advisor set --endpoint URL --key CHAVE [--model NOME] | wufw advisor show | wufw advisor clear' }
+    }
+}
+
 function Show-WufwHelp {
     param([string]$Topic = '')
     $summary = @"
@@ -6682,7 +6756,7 @@ USO
   TÓPICOS: options, rules, temporary, learn, audit, status, reports, config,
            schema, json, doctor, explain, recovery, templates, limit, logging,
            monitor, etw, harden, apps, install, compatibility, troubleshooting,
-           testing, safety, all
+           testing, safety, dashboard, all
 
 COMECE COM SEGURANÇA
   wufw doctor
@@ -7273,6 +7347,28 @@ SEGURANÇA E LIMITAÇÕES INERENTES
   * Regras/defaults/logging podem ser editados enquanto inativo, mas só passam a
     afetar o tráfego no próximo enable. O Firewall global permanece como estava.
 "@
+        dashboard = @"
+DASHBOARD WEB
+  wufw --dashboard [--dashboard-port N] [--no-open] [--ai-endpoint URL]
+
+  Abre um painel web em http://localhost:8420 com:
+  - Trafego em tempo real (mesmas 6 visoes do monitor)
+  - Historico de trafego (24h/7d/30d)
+  - Alertas e deteccoes com notificacoes Windows
+  - Auditoria visual (doctor --deep)
+  - Explorador de logs com filtros
+  - Consultor: perguntas em linguagem natural, sugestoes de comandos
+
+  O dashboard e somente leitura para o firewall. Mutacoes continuam na CLI.
+  O Consultor sugere comandos; nunca executa.
+
+  Configuracao do Consultor IA (opcional):
+    wufw advisor set --endpoint http://localhost:11434/v1 --key sk-...
+    wufw advisor show
+    wufw advisor clear
+
+  Sem configuracao IA, o Consultor opera offline com analise deterministica.
+"@
     }
     $key = $Topic.ToLowerInvariant()
     if ($key -eq '' -or $key -eq 'summary') { Write-WufwHelpBlock $summary; return }
@@ -7285,6 +7381,7 @@ SEGURANÇA E LIMITAÇÕES INERENTES
         'confirm'='recovery'; 'rollback'='recovery'; 'init'='templates'; 'suggest'='templates'
         'log'='logging'; 'unharden'='harden'; 'app'='apps'; 'uninstall'='install'; 'self-test'='testing'
         'limit-watcher'='limit'
+        'dashboard'='dashboard'
     }
     if ($aliases.ContainsKey($key)) { $key = $aliases[$key] }
     if ($key -eq 'all') {

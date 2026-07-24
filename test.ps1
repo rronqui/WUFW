@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 [CmdletBinding()]
 param()
 
@@ -550,6 +550,14 @@ try {
     Test-Check 'wufw --dashboard --dashboard-port 80 retorna erro' {
         $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dashboard --dashboard-port 80 2>&1 | Out-String
         $LASTEXITCODE -eq 2 -and $out -match '1024'
+    }
+    Test-Check 'wufw help dashboard mostra documentação' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help dashboard 2>&1 | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match 'DASHBOARD WEB' -and $out -match 'advisor'
+    }
+    Test-Check 'wufw advisor show sem config mostra não configurado' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main advisor show 2>&1 | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match 'não configurado'
     }
 }
 finally {
