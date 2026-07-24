@@ -5811,6 +5811,8 @@ function Invoke-WufwLogSummaryCommand {
     else { Write-Wufw 'nenhum evento na janela.' }
 }
 
+. (Join-Path $script:DashboardDir 'notifications.ps1')
+. (Join-Path $script:DashboardDir 'advisor.ps1')
 # ---------------------------------------------------------------------------
 # AUTOTESTE (lógica pura, não exige privilégios nem toca no firewall)
 # ---------------------------------------------------------------------------
@@ -5831,6 +5833,10 @@ function Invoke-WufwSelfTest {
     }
     $script:__pass = 0; $script:__fail = 0
     Write-WufwConsole "wufw $($script:WufwVersion) - autoteste" 'Cyan'
+
+    # Dot-source dashboard modules for self-test (silently skip if absent)
+    $script:__histPath = Join-Path $script:DashboardDir 'history.ps1'
+    if (Test-Path -LiteralPath $script:__histPath) { . $script:__histPath }
 
     Test-Case 'porta simples' { $s = @(ConvertFrom-WufwPortSpec '80'); $s.Count -eq 1 -and $s[0].Start -eq 80 -and $s[0].End -eq 80 }
     Test-Case 'faixa de portas com dois-pontos' { $s = @(ConvertFrom-WufwPortSpec '6000:6007'); $s[0].Start -eq 6000 -and $s[0].End -eq 6007 }
@@ -6472,7 +6478,115 @@ function Invoke-WufwSelfTest {
         $old = $script:DashboardPort; $script:DashboardPort = 70000
         $r = ($script:DashboardPort -gt 65535); $script:DashboardPort = $old; $r
     }
+    Test-Case 'history: tick grava JSONL válido' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-hist-' + [guid]::NewGuid().ToString('N'))
+        $script:HistoryDir = Join-Path $script:Root 'history'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force)
+            $summary = @{ Total=10; Allowed=7; Dropped=3; In=@{Total=8}; Out=@{Total=2}; Noise=2; Lost=0 }
+            Add-WufwHistoryTick -Summary $summary -Alerts @('portscan: 203.0.113.9') -Now ([DateTimeOffset]'2026-07-24T15:00:00Z')
+            $file = Join-Path $script:HistoryDir '2026-07-24.jsonl'
+            $line = (Get-Content -LiteralPath $file -Raw).Trim()
+            $obj = $line | ConvertFrom-Json
+            $obj.total -eq 10 -and $obj.drop -eq 3 -and $obj.alerts.Count -eq 1
+        } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
+    }
+    Test-Case 'history: leitura 24h retorna dados' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-hist-' + [guid]::NewGuid().ToString('N'))
+        $script:HistoryDir = Join-Path $script:Root 'history'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force)
+            $now = [DateTimeOffset]::UtcNow
+            $summary = @{ Total=5; Allowed=3; Dropped=2; In=@{Total=4}; Out=@{Total=1}; Noise=0; Lost=0 }
+            Add-WufwHistoryTick -Summary $summary -Alerts @() -Now $now
+            $data = @(Get-WufwHistory -Range '24h')
+            $data.Count -ge 1 -and $data[0].total -eq 5
+        } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
+    }
+    Test-Case 'history: rotação remove arquivos antigos' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-hist-' + [guid]::NewGuid().ToString('N'))
+        $script:HistoryDir = Join-Path $script:Root 'history'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force)
+            $old = Join-Path $script:HistoryDir '2020-01-01.jsonl'
+            [IO.File]::WriteAllText($old, '{"t":"2020-01-01T00:00:00Z"}')
+            Remove-WufwHistoryOld -KeepDays 30
+            -not (Test-Path -LiteralPath $old)
+        } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
+    }
 
+
+    Test-Case 'notifications: config padrão tem portscan e bruteforce ativos' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-notif-' + [guid]::NewGuid().ToString('N'))
+        $script:AlertsPath = Join-Path $script:Root 'alerts.json'
+        try {
+            $cfg = Get-WufwAlertConfig
+            $cfg.notifications.portscan -eq $true -and $cfg.notifications.bruteforce -eq $true -and $cfg.notifications.newExternalSource -eq $false
+        } finally { $script:Root = $oldRoot; $script:AlertsPath = Join-Path $script:Root 'alerts.json' }
+    }
+    Test-Case 'notifications: quiet hours bloqueiam notificação' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-notif-' + [guid]::NewGuid().ToString('N'))
+        $script:AlertsPath = Join-Path $script:Root 'alerts.json'
+        try {
+            $cfg = Get-WufwAlertConfig
+            $cfg.quietHours.start -eq '23:00' -and $cfg.quietHours.end -eq '07:00'
+            $inQuiet = Test-WufwInQuietHours -Config $cfg -Now ([DateTimeOffset]'2026-07-24T23:30:00Z')
+            $outQuiet = Test-WufwInQuietHours -Config $cfg -Now ([DateTimeOffset]'2026-07-24T15:00:00Z')
+            $inQuiet -and -not $outQuiet
+        } finally { $script:Root = $oldRoot; $script:AlertsPath = Join-Path $script:Root 'alerts.json' }
+    }
+    Test-Case 'notifications: cooldown evita spam' {
+        $script:WufwNotifiedAlerts = @{}
+        $alert = @{ Type='portscan'; Source='203.0.113.9'; Text='scan detectado' }
+        $first = Test-WufwShouldNotify -Alert $alert -Config (Get-WufwAlertConfig) -Now ([DateTimeOffset]'2026-07-24T15:00:00Z')
+        $second = Test-WufwShouldNotify -Alert $alert -Config (Get-WufwAlertConfig) -Now ([DateTimeOffset]'2026-07-24T15:01:00Z')
+        $third = Test-WufwShouldNotify -Alert $alert -Config (Get-WufwAlertConfig) -Now ([DateTimeOffset]'2026-07-24T15:06:00Z')
+        $script:WufwNotifiedAlerts = @{}
+        $first -and -not $second -and $third
+    }
+
+
+
+    Test-Case 'advisor: set grava advisor.json com key cifrada' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:Root -Force)
+            Set-WufwAdvisorConfig -Endpoint 'http://localhost:11434/v1' -Key 'sk-test123' -Model $null
+            $cfg = Get-WufwAdvisorConfig
+            $cfg.endpoint -eq 'http://localhost:11434/v1' -and $cfg.keyEncrypted -and $cfg.keyEncrypted -ne 'sk-test123'
+        } finally { $script:Root = $oldRoot; $script:AdvisorPath = Join-Path $script:Root 'advisor.json'; if (Test-Path $script:Root) { Remove-Item $script:Root -Recurse -Force } }
+    }
+    Test-Case 'advisor: show mascara key corretamente' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:Root -Force)
+            Set-WufwAdvisorConfig -Endpoint 'http://localhost:11434/v1' -Key 'sk-abcdef123456' -Model $null
+            $masked = Get-WufwAdvisorMaskedKey
+            $masked -match '^sk-abcd' -and $masked -match '\*\*\*\*$'
+        } finally { $script:Root = $oldRoot; $script:AdvisorPath = Join-Path $script:Root 'advisor.json'; if (Test-Path $script:Root) { Remove-Item $script:Root -Recurse -Force } }
+    }
+    Test-Case 'advisor: clear remove advisor.json' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:Root -Force)
+            Set-WufwAdvisorConfig -Endpoint 'http://x' -Key 'sk-y' -Model $null
+            Remove-WufwAdvisorConfig
+            -not (Test-Path -LiteralPath $script:AdvisorPath)
+        } finally { $script:Root = $oldRoot; $script:AdvisorPath = Join-Path $script:Root 'advisor.json'; if (Test-Path $script:Root) { Remove-Item $script:Root -Recurse -Force } }
+    }
+    Test-Case 'advisor: DPAPI round-trip decifra corretamente' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:Root -Force)
+            Set-WufwAdvisorConfig -Endpoint 'http://localhost:11434/v1' -Key 'sk-roundtrip999' -Model 'llama3'
+            $key = Get-WufwAdvisorDecryptedKey
+            $key -eq 'sk-roundtrip999'
+        } finally { $script:Root = $oldRoot; $script:AdvisorPath = Join-Path $script:Root 'advisor.json'; if (Test-Path $script:Root) { Remove-Item $script:Root -Recurse -Force } }
+    }
 
     Write-Host ''
     Write-WufwConsole "Resultado: $($script:__pass) ok, $($script:__fail) falha(s)" $(if ($script:__fail -eq 0) { 'Green' } else { 'Red' })
