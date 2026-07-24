@@ -1,0 +1,912 @@
+#requires -Version 7.2
+<#
+.SYNOPSIS
+    Modulo do Dashboard WUFW — servidor HTTP/WebSocket nativo.
+.DESCRIPTION
+    Implementa o servidor HTTP (HttpListener) e WebSocket para o dashboard
+    web do WUFW. Dot-sourced por wufw.ps1 quando --dashboard e usado.
+    Zero dependencias externas: usa .NET HttpListener e WebSocket nativo.
+#>
+
+# ---------------------------------------------------------------------------
+# HELPERS PUROS (testaveis sem servidor)
+# ---------------------------------------------------------------------------
+
+function Get-WufwSecurityHeaders {
+    <#
+    .SYNOPSIS
+        Retorna hashtable com headers de seguranca HTTP para todas as respostas.
+    .OUTPUTS
+        [hashtable] Headers de seguranca.
+    #>
+    return @{
+        'Content-Security-Policy'   = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://localhost:*"
+        'X-Content-Type-Options'    = 'nosniff'
+        'X-Frame-Options'           = 'DENY'
+        'Referrer-Policy'           = 'no-referrer'
+        'Cache-Control'             = 'no-store'
+    }
+}
+
+function Get-WufwMimeType {
+    <#
+    .SYNOPSIS
+        Retorna o MIME type correspondente a extensao do arquivo.
+    .PARAMETER FileName
+        Nome do arquivo (ex.: 'index.html').
+    .OUTPUTS
+        [string] MIME type.
+    #>
+    param([string]$FileName)
+    $ext = [IO.Path]::GetExtension($FileName).ToLowerInvariant()
+    $mimeMap = @{
+        '.html' = 'text/html'
+        '.htm'  = 'text/html'
+        '.js'   = 'application/javascript'
+        '.mjs'  = 'application/javascript'
+        '.css'  = 'text/css'
+        '.json' = 'application/json'
+        '.svg'  = 'image/svg+xml'
+        '.png'  = 'image/png'
+        '.jpg'  = 'image/jpeg'
+        '.jpeg' = 'image/jpeg'
+        '.gif'  = 'image/gif'
+        '.ico'  = 'image/x-icon'
+        '.woff' = 'font/woff'
+        '.woff2'= 'font/woff2'
+        '.ttf'  = 'font/ttf'
+        '.map'  = 'application/json'
+    }
+    if ($mimeMap.ContainsKey($ext)) { return $mimeMap[$ext] }
+    return 'application/octet-stream'
+}
+
+function New-WufwDashboardShared {
+    <#
+    .SYNOPSIS
+        Cria o hashtable sincronizado de estado compartilhado do dashboard.
+    .OUTPUTS
+        [hashtable] Estado compartilhado thread-safe.
+    #>
+    $clientStore = [hashtable]::Synchronized(@{})
+    return [hashtable]::Synchronized(@{
+        Buffer        = [Collections.Generic.List[object]]::new()
+        Summary       = $null
+        Alerts        = @()
+        State         = $null
+        Window        = 60
+        Paused        = $false
+        DropsOnly     = $false
+        AllowsOnly    = $false
+        ShowNoise     = $false
+        RuntimeFilter = $null
+        Mode          = 'flows'
+        KnownSources  = @{}
+        Session       = @{ Started = (Get-Date); Total = 0; Allowed = 0; Dropped = 0; Lost = 0 }
+        Clients       = $clientStore
+        LogAccessible = $true
+        Elevated      = $false
+    })
+}
+
+function New-WufwWsTrafficMessage {
+    <#
+    .SYNOPSIS
+        Monta a mensagem JSON tipada 'traffic' para envio via WebSocket.
+    .PARAMETER Summary
+        Hashtable com os dados do Get-WufwLogSummary.
+    .PARAMETER Sparkline
+        Array de inteiros para o sparkline (ultimos N ticks).
+    .PARAMETER EffectiveSeconds
+        Segundos efetivos da janela de calculo.
+    .OUTPUTS
+        [string] JSON serializado pronto para envio WS.
+    #>
+    param(
+        [hashtable]$Summary,
+        [int[]]$Sparkline = @(),
+        [double]$EffectiveSeconds = 60
+    )
+
+    $total   = [int]$Summary.Total
+    $allowed = [int]$Summary.Allowed
+    $dropped = [int]$Summary.Dropped
+    $noise   = [int]$Summary.Noise
+    $lost    = [int]$Summary.Lost
+    $inTotal = if ($Summary.In -is [hashtable]) { [int]$Summary.In.Total } else { [int]$Summary.In }
+    $outTotal = if ($Summary.Out -is [hashtable]) { [int]$Summary.Out.Total } else { [int]$Summary.Out }
+
+    $rate = if ($EffectiveSeconds -gt 0) { [Math]::Round($total / $EffectiveSeconds, 2) } else { 0 }
+    $dropRate = if ($EffectiveSeconds -gt 0) { [Math]::Round($dropped / $EffectiveSeconds, 2) } else { 0 }
+
+    $data = [ordered]@{
+        total      = $total
+        allow      = $allowed
+        drop       = $dropped
+        'in'       = $inTotal
+        out        = $outTotal
+        noise      = $noise
+        lost       = $lost
+        rate       = $rate
+        dropRate   = $dropRate
+        topFlows   = @($Summary.TopFlows)
+        topSources = @($Summary.TopSources)
+        topDestinations = @($Summary.TopDestinations)
+        topPorts   = @($Summary.TopPorts)
+        topProtocols = @($Summary.TopProtocols)
+        topApps    = @($Summary.TopApps)
+        flowCount  = [int]$Summary.FlowCount
+        otherFlows = [int]$Summary.OtherFlows
+        noPortCount = [int]$Summary.NoPortCount
+        sparkline  = @($Sparkline)
+    }
+
+    $msg = [ordered]@{
+        type = 'traffic'
+        ts   = ([DateTimeOffset]::UtcNow.ToString('o'))
+        data = $data
+    }
+    return ($msg | ConvertTo-Json -Depth 10 -Compress)
+}
+
+# ---------------------------------------------------------------------------
+# WEBSOCKET — CLIENT MANAGEMENT
+# ---------------------------------------------------------------------------
+
+function Add-WufwWsClient {
+    <#
+    .SYNOPSIS
+        Adiciona um WebSocket client a lista de clientes conectados.
+    .PARAMETER Context
+        O HttpListenerContext do request de upgrade.
+    .PARAMETER Shared
+        O hashtable sincronizado compartilhado.
+    #>
+    param($Context, $Shared)
+    try {
+        $wsContext = $Context.AcceptWebSocketAsync($null).GetAwaiter().GetResult()
+        $client = [ordered]@{
+            Socket    = $wsContext.WebSocket
+            Connected = [DateTimeOffset]::UtcNow
+            Id        = [guid]::NewGuid().ToString('N').Substring(0, 8)
+        }
+        $Shared.Clients[$client.Id] = $client
+        return $client
+    }
+    catch {
+        Write-WufwConsole "  WebSocket upgrade falhou: $($_.Exception.Message)" 'Yellow'
+        return $null
+    }
+}
+
+function Send-WufwWsMessage {
+    <#
+    .SYNOPSIS
+        Envia uma mensagem JSON para um unico cliente WebSocket.
+    .PARAMETER Client
+        Hashtable do cliente (com .Socket).
+    .PARAMETER Message
+        String JSON a enviar.
+    #>
+    param($Client, [string]$Message)
+    try {
+        if ($Client.Socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
+            $bytes = [Text.Encoding]::UTF8.GetBytes($Message)
+            $segment = [ArraySegment[byte]]::new($bytes)
+            $Client.Socket.SendAsync($segment, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+        }
+    }
+    catch {
+        # Cliente desconectado — sera removido no proximo tick
+    }
+}
+
+function Send-WufwWsBroadcast {
+    <#
+    .SYNOPSIS
+        Envia uma mensagem JSON para todos os clientes WebSocket conectados.
+    .PARAMETER Shared
+        O hashtable sincronizado compartilhado.
+    .PARAMETER Message
+        String JSON a enviar.
+    #>
+    param($Shared, [string]$Message)
+    $dead = @()
+    $clients = @($Shared.Clients.Clone().Values)  # snapshot para iteracao segura
+    foreach ($client in $clients) {
+        try {
+            if ($client.Socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
+                $bytes = [Text.Encoding]::UTF8.GetBytes($Message)
+                $segment = [ArraySegment[byte]]::new($bytes)
+                $client.Socket.SendAsync($segment, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+            }
+            else { $dead += $client }
+        }
+        catch { $dead += $client }
+    }
+    foreach ($d in $dead) {
+        try { [void]$Shared.Clients.Remove($d.Id) } catch { }
+    }
+}
+
+function Invoke-WufwWsHandleMessage {
+    <#
+    .SYNOPSIS
+        Processa uma mensagem recebida do cliente WebSocket.
+    .PARAMETER Client
+        Hashtable do cliente.
+    .PARAMETER Raw
+        String JSON recebida.
+    .PARAMETER Shared
+        Estado compartilhado.
+    .PARAMETER AiEndpoint
+        Endpoint IA (opcional).
+    #>
+    param($Client, [string]$Raw, $Shared, [string]$AiEndpoint = $null)
+    try {
+        $msg = $Raw | ConvertFrom-Json
+        $msgType = "$($msg.type)"
+        switch ($msgType) {
+            'ping' {
+                Send-WufwWsMessage $Client ([ordered]@{ type = 'pong'; ts = ([DateTimeOffset]::UtcNow.ToString('o')) } | ConvertTo-Json -Compress)
+            }
+            'subscribe' {
+                Send-WufwWsMessage $Client ([ordered]@{ type = 'subscribed'; ts = ([DateTimeOffset]::UtcNow.ToString('o')); panels = @($msg.panels) } | ConvertTo-Json -Compress)
+            }
+            'view' {
+                if ($msg.window -ne $null) { $Shared.Window = [int]$msg.window }
+                if ($msg.paused -ne $null) { $Shared.Paused = [bool]$msg.paused }
+                if ($msg.dropsOnly -ne $null) { $Shared.DropsOnly = [bool]$msg.dropsOnly }
+                if ($msg.allowsOnly -ne $null) { $Shared.AllowsOnly = [bool]$msg.allowsOnly }
+                if ($msg.showNoise -ne $null) { $Shared.ShowNoise = [bool]$msg.showNoise }
+                if ($msg.mode -ne $null) { $Shared.Mode = "$($msg.mode)" }
+                if ($msg.filter -ne $null) { $Shared.RuntimeFilter = "$($msg.filter)" }
+                else { $Shared.RuntimeFilter = $null }
+            }
+            'detail' {
+                $detail = [ordered]@{
+                    type = 'detail-response'
+                    ts   = ([DateTimeOffset]::UtcNow.ToString('o'))
+                    data = [ordered]@{
+                        srcClass    = $null
+                        dstClass    = $null
+                        service     = $null
+                        ruleText    = $null
+                        matched     = $null
+                        listening   = $null
+                        dns         = $null
+                        first       = $null
+                        last        = $null
+                        total       = 0
+                        allowed     = 0
+                        dropped     = 0
+                    }
+                }
+                try {
+                    $row = $msg.row
+                    if ($row) {
+                        if (Get-Command -Name 'Get-WufwAddressClass' -ErrorAction SilentlyContinue) {
+                            $detail.data.srcClass = Get-WufwAddressClass "$($row.src)"
+                            $detail.data.dstClass = Get-WufwAddressClass "$($row.dst)"
+                        }
+                        if (Get-Command -Name 'Find-WufwMatchingDeclaredRule' -ErrorAction SilentlyContinue) {
+                            $state = Get-WufwState
+                            $match = Find-WufwMatchingDeclaredRule -Source "$($row.src)" -Destination "$($row.dst)" -Port "$($row.port)" -Protocol "$($row.proto)" -Direction "$($row.dir)" -State $state
+                            if ($match) { $detail.data.matched = $match }
+                        }
+                        if (Get-Command -Name 'Get-WufwListeningProcess' -ErrorAction SilentlyContinue) {
+                            $lp = Get-WufwListeningProcess -Port "$($row.port)" -Protocol "$($row.proto)"
+                            if ($lp) { $detail.data.listening = $lp }
+                        }
+                    }
+                } catch { }
+                Send-WufwWsMessage $Client ($detail | ConvertTo-Json -Depth 6 -Compress)
+            }
+            'advisor-request' {
+                $responseText = 'Consultor nao disponivel no momento.'
+                $commands = @()
+                $severity = 'info'
+                try {
+                    if (Get-Command -Name 'Invoke-WufwAdvisor' -ErrorAction SilentlyContinue) {
+                        $result = Invoke-WufwAdvisor -Message "$($msg.message)" -AiEndpoint $AiEndpoint
+                        if ($result) {
+                            $responseText = "$($result.text)"
+                            $commands = @($result.commands)
+                            $severity = "$($result.severity)"
+                        }
+                    }
+                } catch {
+                    $responseText = "Erro ao processar: $($_.Exception.Message)"
+                    $severity = 'error'
+                }
+                $advMsg = [ordered]@{
+                    type = 'advisor-response'
+                    ts   = ([DateTimeOffset]::UtcNow.ToString('o'))
+                    data = [ordered]@{
+                        text     = $responseText
+                        commands = $commands
+                        severity = $severity
+                    }
+                }
+                Send-WufwWsMessage $Client ($advMsg | ConvertTo-Json -Depth 6 -Compress)
+            }
+        }
+    }
+    catch {
+        # Ignore malformed messages
+    }
+}
+
+# ---------------------------------------------------------------------------
+# HTTP ROUTING
+# ---------------------------------------------------------------------------
+
+function Invoke-WufwDashboardRoute {
+    <#
+    .SYNOPSIS
+        Roteia um request HTTP para o handler apropriado.
+    .PARAMETER Context
+        O HttpListenerContext do request.
+    .PARAMETER Shared
+        Estado compartilhado.
+    .PARAMETER PublicDir
+        Caminho absoluto para o diretorio public/.
+    .PARAMETER AiEndpoint
+        Endpoint IA (opcional).
+    #>
+    param($Context, $Shared, [string]$PublicDir, [string]$AiEndpoint = $null)
+
+    $request  = $Context.Request
+    $response = $Context.Response
+    $path     = $request.Url.AbsolutePath.ToLowerInvariant()
+    $method   = $request.HttpMethod.ToUpperInvariant()
+
+    # Apply security headers to every response
+    $secHeaders = Get-WufwSecurityHeaders
+    foreach ($key in $secHeaders.Keys) {
+        try { $response.AddHeader($key, $secHeaders[$key]) } catch { }
+    }
+
+    try {
+        # --- WebSocket upgrade ---
+        if ($path -eq '/ws' -and $request.IsWebSocketRequest) {
+            $client = Add-WufwWsClient -Context $Context -Shared $Shared
+            if ($client) {
+                $hello = [ordered]@{
+                    type = 'hello'
+                    ts   = ([DateTimeOffset]::UtcNow.ToString('o'))
+                    data = [ordered]@{
+                        version  = $script:WufwVersion
+                        elevated = [bool]$Shared.Elevated
+                    }
+                }
+                Send-WufwWsMessage $client ($hello | ConvertTo-Json -Compress)
+
+                $stateData = $Shared.State
+                if ($stateData) {
+                    $stateMsg = [ordered]@{ type = 'state'; ts = ([DateTimeOffset]::UtcNow.ToString('o')); data = $stateData }
+                    Send-WufwWsMessage $client ($stateMsg | ConvertTo-Json -Depth 8 -Compress)
+                }
+
+                try {
+                    $buf = [byte[]]::new(8192)
+                    while ($client.Socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
+                        $result = $client.Socket.ReceiveAsync([ArraySegment[byte]]::new($buf), [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+                        if ($result.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) {
+                            $client.Socket.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, '', [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+                            break
+                        }
+                        $raw = [Text.Encoding]::UTF8.GetString($buf, 0, $result.Count)
+                        Invoke-WufwWsHandleMessage -Client $client -Raw $raw -Shared $Shared -AiEndpoint $AiEndpoint
+                    }
+                } catch { }
+                try { [void]$Shared.Clients.Remove($client.Id) } catch { }
+            }
+            return
+        }
+
+        # --- Static files ---
+        if ($path -eq '/' -or $path -eq '') {
+            $indexPath = Join-Path $PublicDir 'index.html'
+            if (Test-Path -LiteralPath $indexPath) {
+                $response.ContentType = 'text/html; charset=utf-8'
+                $bytes = [IO.File]::ReadAllBytes($indexPath)
+                $response.ContentLength64 = $bytes.Length
+                $response.OutputStream.Write($bytes, 0, $bytes.Length)
+            }
+            else {
+                $response.StatusCode = 404
+                $body = [Text.Encoding]::UTF8.GetBytes('Dashboard frontend nao encontrado.')
+                $response.ContentLength64 = $body.Length
+                $response.OutputStream.Write($body, 0, $body.Length)
+            }
+            return
+        }
+
+        if ($path.StartsWith('/public/')) {
+            $relPath = $path.Substring('/public/'.Length)
+            $relPath = $relPath -replace '\.\./', '' -replace '\.\.\\', ''
+            $filePath = Join-Path $PublicDir $relPath
+            if (Test-Path -LiteralPath $filePath -PathType Leaf) {
+                $response.ContentType = "$(Get-WufwMimeType $filePath); charset=utf-8"
+                $bytes = [IO.File]::ReadAllBytes($filePath)
+                $response.ContentLength64 = $bytes.Length
+                $response.OutputStream.Write($bytes, 0, $bytes.Length)
+            }
+            else {
+                $response.StatusCode = 404
+                $body = [Text.Encoding]::UTF8.GetBytes('Arquivo nao encontrado.')
+                $response.ContentLength64 = $body.Length
+                $response.OutputStream.Write($body, 0, $body.Length)
+            }
+            return
+        }
+
+        # --- REST API ---
+        if ($path.StartsWith('/api/')) {
+            $response.ContentType = 'application/json; charset=utf-8'
+
+            if ($path -eq '/api/status') {
+                if ($method -ne 'GET') { $response.StatusCode = 405; return }
+                $state = $null; $drift = $null
+                try { $state = Get-WufwState } catch { }
+                try {
+                    if (Get-Command -Name 'Test-WufwDrift' -ErrorAction SilentlyContinue) {
+                        $drift = Test-WufwDrift
+                    }
+                } catch { $drift = $null }
+                $body = [ordered]@{
+                    active   = if ($state) { [bool]$state.enabled } else { $false }
+                    defaults = if ($state) { $state.defaults } else { @{} }
+                    logging  = if ($state) { "$($state.logging)" } else { 'unknown' }
+                    drift    = $drift
+                    generation = if ($state) { [int]$state.generation } else { 0 }
+                    elevated = [bool]$Shared.Elevated
+                }
+                Send-WufwJsonResponse $response ($body | ConvertTo-Json -Depth 8 -Compress)
+            }
+            elseif ($path -eq '/api/rules') {
+                if ($method -ne 'GET') { $response.StatusCode = 405; return }
+                $state = Get-WufwState
+                $rules = @()
+                if ($state.rules) {
+                    $idx = 0
+                    foreach ($r in $state.rules) {
+                        $idx++
+                        $ruleStr = ''
+                        try { $ruleStr = ConvertTo-WufwRuleString $r } catch { $ruleStr = "$r" }
+                        $rules += [ordered]@{
+                            index = $idx
+                            id    = "$($r.id)"
+                            text  = $ruleStr
+                            action = "$($r.action)"
+                            direction = "$($r.direction)"
+                        }
+                    }
+                }
+                Send-WufwJsonResponse $response ($rules | ConvertTo-Json -Depth 8 -Compress)
+            }
+            elseif ($path -eq '/api/doctor') {
+                if ($method -ne 'GET') { $response.StatusCode = 405; return }
+                $oldResult = $script:ResultData
+                try {
+                    Invoke-WufwDoctor
+                    $data = $script:ResultData
+                } finally { $script:ResultData = $oldResult }
+                Send-WufwJsonResponse $response ($data | ConvertTo-Json -Depth 10 -Compress)
+            }
+            elseif ($path -eq '/api/audit') {
+                if ($method -ne 'GET') { $response.StatusCode = 405; return }
+                $audit = $null
+                try {
+                    if (Get-Command -Name 'Get-WufwDeepAudit' -ErrorAction SilentlyContinue) {
+                        $audit = Get-WufwDeepAudit
+                    }
+                } catch { }
+                Send-WufwJsonResponse $response ($audit | ConvertTo-Json -Depth 10 -Compress)
+            }
+            elseif ($path.StartsWith('/api/logs')) {
+                if ($method -ne 'GET') { $response.StatusCode = 405; return }
+                $lines = 200
+                $qs = $request.Url.Query
+                if ($qs -match '[?&]lines=(\d+)') { $lines = [Math]::Min([int]$Matches[1], 5000) }
+                $logData = @()
+                try {
+                    if (Get-Command -Name 'Read-WufwTrafficEntries' -ErrorAction SilentlyContinue) {
+                        $entries = Read-WufwTrafficEntries -FromEnd -MaxLines $lines
+                        $logData = @($entries)
+                    }
+                } catch { }
+                Send-WufwJsonResponse $response ($logData | ConvertTo-Json -Depth 6 -Compress)
+            }
+            elseif ($path.StartsWith('/api/history')) {
+                if ($method -ne 'GET') { $response.StatusCode = 405; return }
+                $range = '24h'
+                $qs = $request.Url.Query
+                if ($qs -match '[?&]range=(24h|7d|30d)') { $range = $Matches[1] }
+                $history = @()
+                try {
+                    if (Get-Command -Name 'Get-WufwHistory' -ErrorAction SilentlyContinue) {
+                        $history = @(Get-WufwHistory -Range $range)
+                    }
+                } catch { }
+                Send-WufwJsonResponse $response ($history | ConvertTo-Json -Depth 6 -Compress)
+            }
+            elseif ($path -eq '/api/advisor/config') {
+                if ($method -ne 'GET') { $response.StatusCode = 405; return }
+                $cfg = $null
+                try {
+                    if (Get-Command -Name 'Get-WufwAdvisorConfig' -ErrorAction SilentlyContinue) {
+                        $cfg = Get-WufwAdvisorConfig
+                    }
+                } catch { }
+                $safe = $null
+                if ($cfg) {
+                    $masked = $null
+                    try { $masked = Get-WufwAdvisorMaskedKey } catch { }
+                    $safe = [ordered]@{
+                        endpoint     = "$($cfg.endpoint)"
+                        keyConfigured = ($cfg.keyEncrypted -ne $null)
+                        keyMasked    = $masked
+                        model        = $cfg.model
+                        configuredAt = $cfg.configuredAt
+                    }
+                }
+                Send-WufwJsonResponse $response ($safe | ConvertTo-Json -Depth 4 -Compress)
+            }
+            elseif ($path -eq '/api/advisor/chat') {
+                if ($method -ne 'POST') { $response.StatusCode = 405; return }
+                $bodyRaw = Read-WufwRequestBody $request
+                $bodyObj = $bodyRaw | ConvertFrom-Json
+                $userMsg = "$($bodyObj.message)"
+                $responseText = 'Consultor nao disponivel.'
+                $commands = @()
+                $severity = 'info'
+                try {
+                    if (Get-Command -Name 'Invoke-WufwAdvisor' -ErrorAction SilentlyContinue) {
+                        $result = Invoke-WufwAdvisor -Message $userMsg -AiEndpoint $AiEndpoint
+                        if ($result) {
+                            $responseText = "$($result.text)"
+                            $commands = @($result.commands)
+                            $severity = "$($result.severity)"
+                        }
+                    }
+                } catch {
+                    $responseText = "Erro: $($_.Exception.Message)"
+                    $severity = 'error'
+                }
+                $advResult = [ordered]@{
+                    text     = $responseText
+                    commands = $commands
+                    severity = $severity
+                }
+                Send-WufwJsonResponse $response ($advResult | ConvertTo-Json -Depth 6 -Compress)
+            }
+            elseif ($path -eq '/api/alerts') {
+                if ($method -ne 'GET') { $response.StatusCode = 405; return }
+                $alertCfg = $null
+                try {
+                    if (Get-Command -Name 'Get-WufwAlertConfig' -ErrorAction SilentlyContinue) {
+                        $alertCfg = Get-WufwAlertConfig
+                    }
+                } catch { }
+                Send-WufwJsonResponse $response ($alertCfg | ConvertTo-Json -Depth 6 -Compress)
+            }
+            elseif ($path -eq '/api/view') {
+                if ($method -ne 'POST') { $response.StatusCode = 405; return }
+                $bodyRaw = Read-WufwRequestBody $request
+                $bodyObj = $bodyRaw | ConvertFrom-Json
+                if ($bodyObj.window -ne $null) { $Shared.Window = [int]$bodyObj.window }
+                if ($bodyObj.paused -ne $null) { $Shared.Paused = [bool]$bodyObj.paused }
+                if ($bodyObj.dropsOnly -ne $null) { $Shared.DropsOnly = [bool]$bodyObj.dropsOnly }
+                if ($bodyObj.allowsOnly -ne $null) { $Shared.AllowsOnly = [bool]$bodyObj.allowsOnly }
+                if ($bodyObj.showNoise -ne $null) { $Shared.ShowNoise = [bool]$bodyObj.showNoise }
+                if ($bodyObj.mode -ne $null) { $Shared.Mode = "$($bodyObj.mode)" }
+                if ($bodyObj.filter -ne $null) { $Shared.RuntimeFilter = "$($bodyObj.filter)" }
+                $ok = [ordered]@{ ok = $true; window = $Shared.Window; paused = $Shared.Paused; mode = $Shared.Mode }
+                Send-WufwJsonResponse $response ($ok | ConvertTo-Json -Compress)
+            }
+            else {
+                $response.StatusCode = 404
+                $body = [Text.Encoding]::UTF8.GetBytes('{"error":"endpoint nao encontrado"}')
+                $response.ContentLength64 = $body.Length
+                $response.OutputStream.Write($body, 0, $body.Length)
+            }
+            return
+        }
+
+        # --- 404 for everything else ---
+        $response.StatusCode = 404
+        $body = [Text.Encoding]::UTF8.GetBytes('Nao encontrado.')
+        $response.ContentLength64 = $body.Length
+        $response.OutputStream.Write($body, 0, $body.Length)
+    }
+    catch {
+        try {
+            $response.StatusCode = 500
+            $errJson = @{error="$($_.Exception.Message)"} | ConvertTo-Json -Compress
+            $errBody = [Text.Encoding]::UTF8.GetBytes($errJson)
+            $response.ContentLength64 = $errBody.Length
+            $response.OutputStream.Write($errBody, 0, $errBody.Length)
+        } catch { }
+    }
+    finally {
+        try { $response.OutputStream.Close() } catch { }
+    }
+}
+
+function Send-WufwJsonResponse {
+    <#
+    .SYNOPSIS
+        Envia uma resposta JSON HTTP.
+    #>
+    param($Response, [string]$Json)
+    $Response.ContentType = 'application/json; charset=utf-8'
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Json)
+    $Response.ContentLength64 = $bytes.Length
+    $Response.OutputStream.Write($bytes, 0, $bytes.Length)
+}
+
+function Read-WufwRequestBody {
+    <#
+    .SYNOPSIS
+        Le o corpo de um request HTTP como string UTF-8.
+    #>
+    param($Request)
+    if (-not $Request.HasEntityBody) { return '' }
+    $reader = $null
+    try {
+        $reader = [IO.StreamReader]::new($Request.InputStream, $Request.ContentEncoding)
+        return $reader.ReadToEnd()
+    }
+    finally { if ($reader) { $reader.Dispose() } }
+}
+
+# ---------------------------------------------------------------------------
+# COLLECTOR — periodic traffic polling for WS broadcast
+# ---------------------------------------------------------------------------
+
+function Invoke-WufwDashboardTick {
+    <#
+    .SYNOPSIS
+        Executa um tick de coleta: le logs, calcula summary, envia via WS.
+    .PARAMETER Shared
+        Estado compartilhado sincronizado.
+    #>
+    param($Shared)
+
+    if ($Shared.Paused) { return }
+
+    $now = [DateTimeOffset]::UtcNow
+    $windowSeconds = [int]$Shared.Window
+
+    # Read state
+    $state = $null
+    try { $state = Get-WufwState } catch { }
+    $Shared.State = $state
+
+    # Build summary from log
+    $summary = $null
+    $alerts = @()
+    try {
+        if (Get-Command -Name 'Get-WufwLogSummary' -ErrorAction SilentlyContinue) {
+            $summary = Get-WufwLogSummary -WindowSeconds $windowSeconds -Direction 'RECEIVE'
+        }
+    } catch { }
+
+    if (-not $summary) {
+        $summary = @{
+            Total = 0; Allowed = 0; Dropped = 0
+            In = @{ Total = 0 }; Out = @{ Total = 0 }
+            Noise = 0; Lost = 0
+            TopFlows = @(); TopSources = @(); TopDestinations = @()
+            TopPorts = @(); TopProtocols = @(); TopApps = @()
+            FlowCount = 0; OtherFlows = 0; NoPortCount = 0
+        }
+    }
+
+    # Alerts
+    try {
+        if (Get-Command -Name 'Get-WufwMonitorAlerts' -ErrorAction SilentlyContinue) {
+            $alerts = @(Get-WufwMonitorAlerts)
+        }
+    } catch { }
+    $Shared.Alerts = $alerts
+
+    # Sparkline
+    $total = [int]$summary.Total
+    if (-not $Shared.ContainsKey('_sparkBuffer')) {
+        $Shared['_sparkBuffer'] = [Collections.Generic.List[int]]::new()
+    }
+    $sparkBuffer = $Shared['_sparkBuffer']
+    [void]$sparkBuffer.Add($total)
+    if ($sparkBuffer.Count -gt 40) { $sparkBuffer.RemoveAt(0) }
+
+    # History tick
+    try {
+        if (Get-Command -Name 'Add-WufwHistoryTick' -ErrorAction SilentlyContinue) {
+            Add-WufwHistoryTick -Summary $summary -Alerts $alerts
+        }
+    } catch { }
+
+    # Notifications
+    try {
+        if ($alerts.Count -gt 0 -and (Get-Command -Name 'Test-WufwAlertNotifications' -ErrorAction SilentlyContinue)) {
+            Test-WufwAlertNotifications -Alerts $alerts -State $state
+        }
+    } catch { }
+
+    # Update session stats
+    $Shared.Session.Total += $total
+    $Shared.Session.Allowed += [int]$summary.Allowed
+    $Shared.Session.Dropped += [int]$summary.Dropped
+    $Shared.Session.Lost += [int]$summary.Lost
+
+    # Build and broadcast traffic message
+    $msg = New-WufwWsTrafficMessage -Summary $summary -Sparkline @($sparkBuffer.ToArray()) -EffectiveSeconds $windowSeconds
+    Send-WufwWsBroadcast -Shared $Shared -Message $msg
+
+    # Broadcast state if clients exist
+    if ($Shared.Clients.Count -gt 0 -and $state) {
+        $tmpRules = @()
+        if ($state.rules) {
+            foreach ($r in $state.rules) {
+                $exp = $null
+                try { $exp = "$($r.expiresAt)" } catch { }
+                $tmpRules += [ordered]@{ id = "$($r.id)"; expiresAt = $exp }
+            }
+        }
+        $stateMsg = [ordered]@{
+            type = 'state'
+            ts   = ($now.ToString('o'))
+            data = [ordered]@{
+                active     = [bool]$state.enabled
+                defaults   = $state.defaults
+                logging    = "$($state.logging)"
+                drift      = $null
+                generation = [int]$state.generation
+                temporary  = $tmpRules
+            }
+        }
+        Send-WufwWsBroadcast -Shared $Shared -Message ($stateMsg | ConvertTo-Json -Depth 8 -Compress)
+    }
+
+    # Broadcast alerts
+    if ($alerts.Count -gt 0 -and $Shared.Clients.Count -gt 0) {
+        foreach ($alert in $alerts) {
+            $alertMsg = [ordered]@{
+                type = 'alert'
+                ts   = ($now.ToString('o'))
+                data = $alert
+            }
+            Send-WufwWsBroadcast -Shared $Shared -Message ($alertMsg | ConvertTo-Json -Depth 6 -Compress)
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# MAIN ENTRY POINT
+# ---------------------------------------------------------------------------
+
+function Start-WufwDashboard {
+    <#
+    .SYNOPSIS
+        Inicia o servidor HTTP/WebSocket do dashboard WUFW.
+    .PARAMETER Port
+        Porta HTTP (default 8420).
+    .PARAMETER NoOpen
+        Se definido, nao abre o browser automaticamente.
+    .PARAMETER AiEndpoint
+        Endpoint do consultor IA (opcional).
+    #>
+    param([int]$Port = 8420, [switch]$NoOpen, [string]$AiEndpoint = $null)
+
+    # Detect elevation
+    $script:WufwDashboardElevated = Test-WufwAdmin
+
+    # Create shared state
+    $shared = New-WufwDashboardShared
+    $shared.Elevated = $script:WufwDashboardElevated
+    $script:WufwDashboardShared = $shared
+
+    # Public dir for static files
+    $publicDir = Join-Path $script:DashboardDir 'public'
+
+    # Initialize HttpListener
+    $listener = [System.Net.HttpListener]::new()
+    $prefix = "http://localhost:$Port/"
+    try {
+        $listener.Prefixes.Add($prefix)
+        $listener.Start()
+    }
+    catch [System.Net.HttpListenerException] {
+        Write-WufwError "a porta $Port ja esta em uso. Outro dashboard pode estar ativo."
+        Write-WufwConsole "Use: wufw --dashboard --dashboard-port N (outra porta)" 'Yellow'
+        Write-WufwConsole "Feche o processo na porta $Port e tente novamente." 'Yellow'
+        $script:RequestedExitCode = 1
+        return
+    }
+    catch {
+        Write-WufwError "nao foi possivel iniciar o servidor HTTP: $($_.Exception.Message)"
+        $script:RequestedExitCode = 1
+        return
+    }
+
+    Write-WufwConsole "Dashboard WUFW v$($script:WufwVersion) iniciado em $prefix" 'Green'
+    if (-not $script:WufwDashboardElevated) {
+        Write-WufwConsole '  AVISO: sem elevacao — algumas funcionalidades estarao limitadas.' 'Yellow'
+    }
+
+    # Open browser unless suppressed
+    if (-not $NoOpen) {
+        try { Start-Process $prefix.TrimEnd('/') } catch { }
+    }
+
+    # Cleanup old history on start
+    try {
+        if (Get-Command -Name 'Remove-WufwHistoryOld' -ErrorAction SilentlyContinue) {
+            Remove-WufwHistoryOld -KeepDays 30
+        }
+    } catch { }
+
+    $lastCollectorRun = [DateTime]::MinValue
+    $collectorInterval = [TimeSpan]::FromSeconds(2)
+
+    Write-WufwConsole "  Aguardando conexoes em $prefix ..." 'Gray'
+    Write-WufwConsole '  Pressione Ctrl+C para encerrar.' 'DarkGray'
+
+    try {
+        while ($listener.IsListening) {
+            $ctxTask = $listener.GetContextAsync()
+            $waited = $ctxTask.Wait(500)
+
+            if ($waited -and $ctxTask.IsCompleted -and -not $ctxTask.IsFaulted) {
+                $context = $ctxTask.Result
+                try {
+                    Invoke-WufwDashboardRoute -Context $context -Shared $shared -PublicDir $publicDir -AiEndpoint $AiEndpoint
+                }
+                catch {
+                    Write-WufwConsole "  Erro no request: $($_.Exception.Message)" 'DarkGray'
+                }
+            }
+
+            # Run collector every 2 seconds
+            $now = [DateTime]::UtcNow
+            if (($now - $lastCollectorRun) -ge $collectorInterval) {
+                $lastCollectorRun = $now
+                try {
+                    Invoke-WufwDashboardTick -Shared $shared
+                }
+                catch {
+                    Write-WufwConsole "  Erro no coletor: $($_.Exception.Message)" 'DarkGray'
+                }
+            }
+        }
+    }
+    finally {
+        Write-WufwConsole "`nEncerrando dashboard..." 'Yellow'
+
+        try { $listener.Stop() } catch { }
+        try { $listener.Close() } catch { }
+
+        foreach ($client in @($shared.Clients.Values)) {
+             try {
+                 if ($client.Socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
+                     $client.Socket.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'Servidor encerrando', [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+                 }
+             } catch { }
+         }
+         $shared.Clients.Clear()
+
+        try {
+            if ($script:WufwNotifyIcon) {
+                $script:WufwNotifyIcon.Visible = $false
+                $script:WufwNotifyIcon.Dispose()
+                $script:WufwNotifyIcon = $null
+            }
+        } catch { }
+
+        $sess = $shared.Session
+        Write-WufwConsole "  Sessao: $($sess.Total) eventos, $($sess.Allowed) allow, $($sess.Dropped) drop, $($sess.Lost) perdidos" 'Gray'
+    }
+}

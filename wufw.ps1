@@ -5837,6 +5837,8 @@ function Invoke-WufwSelfTest {
     # Dot-source dashboard modules for self-test (silently skip if absent)
     $script:__histPath = Join-Path $script:DashboardDir 'history.ps1'
     if (Test-Path -LiteralPath $script:__histPath) { . $script:__histPath }
+    $script:__servPath = Join-Path $script:DashboardDir 'server.ps1'
+    if (Test-Path -LiteralPath $script:__servPath) { . $script:__servPath }
 
     Test-Case 'porta simples' { $s = @(ConvertFrom-WufwPortSpec '80'); $s.Count -eq 1 -and $s[0].Start -eq 80 -and $s[0].End -eq 80 }
     Test-Case 'faixa de portas com dois-pontos' { $s = @(ConvertFrom-WufwPortSpec '6000:6007'); $s[0].Start -eq 6000 -and $s[0].End -eq 6007 }
@@ -6586,6 +6588,28 @@ function Invoke-WufwSelfTest {
             $key = Get-WufwAdvisorDecryptedKey
             $key -eq 'sk-roundtrip999'
         } finally { $script:Root = $oldRoot; $script:AdvisorPath = Join-Path $script:Root 'advisor.json'; if (Test-Path $script:Root) { Remove-Item $script:Root -Recurse -Force } }
+    }
+
+    Test-Case 'server: protocolo WS traffic tem campos obrigatórios' {
+        $msg = New-WufwWsTrafficMessage -Summary @{Total=10;Allowed=7;Dropped=3;In=@{Total=8};Out=@{Total=2};Noise=2;Lost=0;TopFlows=@();TopSources=@();TopDestinations=@();TopPorts=@();TopProtocols=@();TopApps=@();FlowCount=0;OtherFlows=0;NoPortCount=0} -Sparkline @(1,2,3) -EffectiveSeconds 30
+        $obj = $msg | ConvertFrom-Json
+        $obj.type -eq 'traffic' -and $obj.data.total -eq 10 -and $obj.data.rate -ne $null
+    }
+    Test-Case 'server: headers de segurança são definidos' {
+        $headers = Get-WufwSecurityHeaders
+        $headers['Content-Security-Policy'] -match "default-src 'self'" -and
+        $headers['X-Content-Type-Options'] -eq 'nosniff' -and
+        $headers['X-Frame-Options'] -eq 'DENY'
+    }
+    Test-Case 'server: MIME types corretos' {
+        (Get-WufwMimeType 'index.html') -eq 'text/html' -and
+        (Get-WufwMimeType 'app.js') -eq 'application/javascript' -and
+        (Get-WufwMimeType 'style.css') -eq 'text/css' -and
+        (Get-WufwMimeType 'echarts.min.js') -eq 'application/javascript'
+    }
+    Test-Case 'server: estado compartilhado é sincronizado' {
+        $shared = New-WufwDashboardShared
+        $shared.Window -eq 60 -and $shared.Paused -eq $false -and $shared.Clients -ne $null
     }
 
     Write-Host ''
