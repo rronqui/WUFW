@@ -488,7 +488,25 @@ function Invoke-WufwDashboardRoute {
 
                 $stateData = $Shared.State
                 if ($stateData) {
-                    $stateMsg = [ordered]@{ type = 'state'; ts = ([DateTimeOffset]::UtcNow.ToString('o')); data = $stateData }
+                    $tmpRules = @()
+                    if ($stateData.rules) {
+                        foreach ($r in $stateData.rules) {
+                            $exp = $null
+                            try { $exp = "$($r.expiresAt)" } catch { }
+                            if ($exp) { $tmpRules += [ordered]@{ id = "$($r.id)"; expiresAt = $exp } }
+                        }
+                    }
+                    $shaped = [ordered]@{
+                        active     = [bool]$stateData.enabled
+                        defaults   = $stateData.defaults
+                        logging    = "$($stateData.logging)"
+                        drift      = $null
+                        generation = [int]$stateData.generation
+                        temporary  = $tmpRules
+                        elevated   = [bool]$Shared.Elevated
+                        logAccessible = [bool]$Shared.LogAccessible
+                    }
+                    $stateMsg = [ordered]@{ type = 'state'; ts = ([DateTimeOffset]::UtcNow.ToString('o')); data = $shaped }
                     Send-WufwWsMessage $client ($stateMsg | ConvertTo-Json -Depth 8 -Compress)
                 }
                 if ($Shared.ContextLine) {
