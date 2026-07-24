@@ -115,6 +115,12 @@ if ($PSCmdlet.ShouldProcess($resolvedInstall, 'Instalar wufw')) {
                 throw "arquivo vendor obrigatório ausente: dashboard\public\vendor\$v"
             }
         }
+        $requiredPublic = @('index.html', 'app.js', 'style.css')
+        foreach ($f in $requiredPublic) {
+            if (-not (Test-Path -LiteralPath (Join-Path $sourceDashboard "public\$f"))) {
+                throw "arquivo público obrigatório ausente: dashboard\public\$f"
+            }
+        }
         Copy-Item -LiteralPath $sourceDashboard -Destination (Join-Path $staging 'dashboard') -Recurse -Force
 
         $testData = Join-Path $env:TEMP ('wufw-install-test-' + [guid]::NewGuid().ToString('N'))

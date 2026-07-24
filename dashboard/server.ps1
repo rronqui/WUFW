@@ -20,7 +20,9 @@ function Get-WufwSecurityHeaders {
         [hashtable] Headers de seguranca.
     #>
     return @{
-        'Content-Security-Policy'   = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://localhost:*"
+        # Alpine.js (build padrão) avalia x-data/x-show via Function() — exige 'unsafe-eval'.
+        # Dashboard é localhost-only; sem isso a UI carrega CSS mas fica sem reatividade.
+        'Content-Security-Policy'   = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://localhost:*"
         'X-Content-Type-Options'    = 'nosniff'
         'X-Frame-Options'           = 'DENY'
         'Referrer-Policy'           = 'no-referrer'
@@ -601,7 +603,9 @@ function Invoke-WufwDashboardRoute {
                 $audit = $null
                 try {
                     if (Get-Command -Name 'Get-WufwDeepAudit' -ErrorAction SilentlyContinue) {
-                        $audit = Get-WufwDeepAudit
+                        $state = $null
+                        try { $state = Get-WufwState } catch { }
+                        if ($state) { $audit = Get-WufwDeepAudit -State $state }
                     }
                 } catch { }
                 Send-WufwJsonResponse $response ($audit | ConvertTo-Json -Depth 10 -Compress)

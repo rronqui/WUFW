@@ -6656,6 +6656,7 @@ function Invoke-WufwSelfTest {
     Test-Case 'server: headers de segurança são definidos' {
         $headers = Get-WufwSecurityHeaders
         $headers['Content-Security-Policy'] -match "default-src 'self'" -and
+        $headers['Content-Security-Policy'] -match "unsafe-eval" -and
         $headers['X-Content-Type-Options'] -eq 'nosniff' -and
         $headers['X-Frame-Options'] -eq 'DENY'
     }
