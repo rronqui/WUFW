@@ -183,14 +183,8 @@ if ($PSCmdlet.ShouldProcess('wufw', 'Desinstalar')) {
     if ($PurgeState -and (Test-Path -LiteralPath $stateRoot)) {
         $expected = [IO.Path]::GetFullPath((Join-Path $env:ProgramData 'wufw'))
         if ($stateRoot -ne $expected -or $stateRoot -eq [IO.Path]::GetPathRoot($stateRoot)) { throw 'caminho de estado recusado por segurança.' }
+        # history/, advisor.json e alerts.json saem com a árvore inteira.
         Remove-Item -LiteralPath $stateRoot -Recurse -Force
-
-    $historyDir = Join-Path $env:ProgramData 'wufw\history'
-    if (Test-Path -LiteralPath $historyDir) { Remove-Item -LiteralPath $historyDir -Recurse -Force -ErrorAction SilentlyContinue }
-    $advisorFile = Join-Path $env:ProgramData 'wufw\advisor.json'
-    if (Test-Path -LiteralPath $advisorFile) { Remove-Item -LiteralPath $advisorFile -Force -ErrorAction SilentlyContinue }
-    $alertsFile = Join-Path $env:ProgramData 'wufw\alerts.json'
-    if (Test-Path -LiteralPath $alertsFile) { Remove-Item -LiteralPath $alertsFile -Force -ErrorAction SilentlyContinue }
     }
 
     if (Test-Path -LiteralPath $resolvedInstall) {

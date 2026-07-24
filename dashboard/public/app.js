@@ -38,6 +38,20 @@ function ago(sec) {
   return Math.floor(sec / 86400) + 'd';
 }
 
+function normalizeHistoryPayload(json) {
+  if (!json) return { buckets: [], topSources: [], topPorts: [] };
+  // API may wrap as {data:{...}} or return the object/array directly.
+  const payload = json.data || json;
+  if (Array.isArray(payload)) {
+    return { buckets: payload, topSources: [], topPorts: [] };
+  }
+  return {
+    buckets: payload.buckets || [],
+    topSources: payload.topSources || [],
+    topPorts: payload.topPorts || []
+  };
+}
+
 function parseRuntimeFilter(text) {
   if (!text) return {};
   const f = {};
@@ -145,7 +159,7 @@ document.addEventListener('alpine:init', () => {
     rules: [], temporary: [], generation: 0
   });
   Alpine.store('advisor', { messages: [], loading: false, config: null });
-  Alpine.store('history', { range: '24h', data: [] });
+  Alpine.store('history', { range: '24h', data: { buckets: [], topSources: [], topPorts: [] } });
   Alpine.store('globalFilter', {
     from: null, to: null, port: null, notPort: null,
     proto: null, direction: null, action: null, app: null,
@@ -512,7 +526,7 @@ function wufwApp() {
         const range = Alpine.store('history').range;
         const res = await fetch('/api/history?range=' + range);
         const json = await res.json();
-        Alpine.store('history').data = json.data?.buckets || json || [];
+        Alpine.store('history').data = normalizeHistoryPayload(json);
       } catch {}
     },
 
@@ -1010,17 +1024,18 @@ function wufwHistoryPanel() {
       try {
         const res = await fetch('/api/history?range=' + r);
         const json = await res.json();
-        Alpine.store('history').data = json.data?.buckets || json || [];
+        Alpine.store('history').data = normalizeHistoryPayload(json);
       } catch {}
     },
 
     renderHistory() {
-      const data = this.historyData;
+      const payload = this.historyData || {};
+      const data = Array.isArray(payload) ? payload : (payload.buckets || []);
       if (!data || data.length === 0) return;
       this.renderTimeline(data);
       this.renderHeatmap(data);
-      this.renderTopSources(data);
-      this.renderTopPorts(data);
+      this.renderTopSources(payload);
+      this.renderTopPorts(payload);
     },
 
     renderTimeline(data) {
@@ -1073,9 +1088,9 @@ function wufwHistoryPanel() {
       });
     },
 
-    renderTopSources(data) {
+    renderTopSources(payload) {
       if (!this.topSourcesChart) return;
-      const src = data.topSources || [];
+      const src = (payload && payload.topSources) || [];
       if (src.length === 0) return;
       const labels = src.slice(0, 15).map(s => s.key || '?').reverse();
       const vals = src.slice(0, 15).map(s => s.total || 0).reverse();
@@ -1089,9 +1104,9 @@ function wufwHistoryPanel() {
       });
     },
 
-    renderTopPorts(data) {
+    renderTopPorts(payload) {
       if (!this.topPortsChart) return;
-      const ports = data.topPorts || [];
+      const ports = (payload && payload.topPorts) || [];
       if (ports.length === 0) return;
       const labels = ports.slice(0, 15).map(p => p.port || '?').reverse();
       const vals = ports.slice(0, 15).map(p => p.total || 0).reverse();

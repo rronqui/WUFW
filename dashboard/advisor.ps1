@@ -616,10 +616,24 @@ REGRAS DE SEGURANCA:
         $responseText = "$($response.choices[0].message.content)"
         if ([string]::IsNullOrWhiteSpace($responseText)) { return $null }
         $commands = @()
-        foreach ($m in [regex]::Matches($responseText, 'wufw\s+(allow|deny|reject|limit|insert|prepend|delete|default|logging|enable|disable|reload|harden|unharden|doctor|explain|temporary|learn|cleanup|snapshot|init|suggest|app|etw|log|monitor|status|show|reset|validate|diff|export|apply|import|recovery|confirm|rollback)\b[^\n]*')) {
+        $knownVerbs = @(
+            'allow','deny','reject','limit','insert','prepend','delete','default','logging',
+            'enable','disable','reload','harden','unharden','doctor','explain','temporary',
+            'learn','cleanup','snapshot','init','suggest','app','etw','log','monitor','status',
+            'show','reset','validate','diff','export','apply','import','recovery','confirm','rollback'
+        )
+        foreach ($m in [regex]::Matches($responseText, 'wufw\s+(' + ($knownVerbs -join '|') + ')\b[^\n]*')) {
             $cmd = $m.Value.Trim()
-            $tokens = @($cmd -replace '^wufw\s+', '' -split '\s+')
-            try { [void](ConvertFrom-WufwRuleTokens $tokens); $commands += $cmd } catch { }
+            $tokens = @($cmd -replace '^wufw\s+', '' -split '\s+' | Where-Object { $_ })
+            if ($tokens.Count -eq 0) { continue }
+            $verb = "$($tokens[0])".ToLowerInvariant()
+            if ($verb -notin $knownVerbs) { continue }
+            if ($verb -in @('allow','deny','reject','limit','insert','prepend')) {
+                try { [void](ConvertFrom-WufwRuleTokens $tokens); $commands += $cmd } catch { }
+            }
+            else {
+                $commands += $cmd
+            }
         }
         return [ordered]@{ text = $responseText; commands = $commands; tables = $null; severity = 'info'; source = 'llm' }
     } catch {

@@ -138,6 +138,10 @@ if ($PSCmdlet.ShouldProcess($resolvedInstall, 'Instalar wufw')) {
             $old = Join-Path $resolvedInstall $name
             if (Test-Path -LiteralPath $old) { Copy-Item -LiteralPath $old -Destination (Join-Path $backup $name) -Force }
         }
+        $oldDashboard = Join-Path $resolvedInstall 'dashboard'
+        if (Test-Path -LiteralPath $oldDashboard) {
+            Copy-Item -LiteralPath $oldDashboard -Destination (Join-Path $backup 'dashboard') -Recurse -Force
+        }
         $committing = $true
         Move-Item -LiteralPath (Join-Path $staging 'wufw.ps1') -Destination (Join-Path $resolvedInstall 'wufw.ps1') -Force
         Move-Item -LiteralPath (Join-Path $staging 'wufw.cmd') -Destination (Join-Path $resolvedInstall 'wufw.cmd') -Force
@@ -170,13 +174,14 @@ if ($PSCmdlet.ShouldProcess($resolvedInstall, 'Instalar wufw')) {
                 if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
                 $saved = Join-Path $backup $name
                 if (Test-Path -LiteralPath $saved) { Copy-Item -LiteralPath $saved -Destination $target -Force }
+            }
             $savedDashboard = Join-Path $backup 'dashboard'
             if (Test-Path -LiteralPath $savedDashboard) {
-                if (Test-Path -LiteralPath (Join-Path $resolvedInstall 'dashboard')) {
-                    Remove-Item -LiteralPath (Join-Path $resolvedInstall 'dashboard') -Recurse -Force
+                $targetDashboard = Join-Path $resolvedInstall 'dashboard'
+                if (Test-Path -LiteralPath $targetDashboard) {
+                    Remove-Item -LiteralPath $targetDashboard -Recurse -Force
                 }
-                Copy-Item -LiteralPath $savedDashboard -Destination (Join-Path $resolvedInstall 'dashboard') -Recurse -Force
-            }
+                Copy-Item -LiteralPath $savedDashboard -Destination $targetDashboard -Recurse -Force
             }
         }
         throw

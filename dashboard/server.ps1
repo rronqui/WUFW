@@ -71,6 +71,8 @@ function New-WufwDashboardShared {
     $clientStore = [hashtable]::Synchronized(@{})
     return [hashtable]::Synchronized(@{
         Buffer        = [Collections.Generic.List[object]]::new()
+        BufferCap     = 50000
+        Reader        = $null
         Summary       = $null
         Alerts        = @()
         State         = $null
@@ -86,6 +88,11 @@ function New-WufwDashboardShared {
         Clients       = $clientStore
         LogAccessible = $true
         Elevated      = $false
+        ContextLine   = $null
+        BlindSpots    = @()
+        _sparkBuffer  = [Collections.Generic.List[int]]::new()
+        _lastContext  = $null
+        _lastBlind    = $null
     })
 }
 
@@ -165,17 +172,79 @@ function Add-WufwWsClient {
     param($Context, $Shared)
     try {
         $wsContext = $Context.AcceptWebSocketAsync($null).GetAwaiter().GetResult()
+        $recvBuf = [byte[]]::new(8192)
+        $socket = $wsContext.WebSocket
         $client = [ordered]@{
-            Socket    = $wsContext.WebSocket
+            Socket    = $socket
             Connected = [DateTimeOffset]::UtcNow
             Id        = [guid]::NewGuid().ToString('N').Substring(0, 8)
+            RecvBuffer = $recvBuf
+            RecvTask  = $null
+            RecvCarry = [Text.StringBuilder]::new()
         }
+        # Receive assíncrono: o loop principal do servidor faz o poll.
+        $client.RecvTask = $socket.ReceiveAsync(
+            [ArraySegment[byte]]::new($recvBuf),
+            [System.Threading.CancellationToken]::None
+        )
         $Shared.Clients[$client.Id] = $client
         return $client
     }
     catch {
         Write-WufwConsole "  WebSocket upgrade falhou: $($_.Exception.Message)" 'Yellow'
         return $null
+    }
+}
+
+function Receive-WufwWsClients {
+    <#
+    .SYNOPSIS
+        Faz poll não-bloqueante dos receives pendentes de todos os clientes WS.
+    #>
+    param($Shared, [string]$AiEndpoint = $null)
+    foreach ($client in @($Shared.Clients.Values)) {
+        if (-not $client.RecvTask) { continue }
+        if (-not $client.RecvTask.IsCompleted) { continue }
+        try {
+            if ($client.RecvTask.IsFaulted -or $client.RecvTask.IsCanceled) {
+                throw "receive faulted"
+            }
+            $result = $client.RecvTask.Result
+            if ($result.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close -or
+                $client.Socket.State -ne [System.Net.WebSockets.WebSocketState]::Open) {
+                try {
+                    $client.Socket.CloseAsync(
+                        [System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure,
+                        '',
+                        [System.Threading.CancellationToken]::None
+                    ).GetAwaiter().GetResult()
+                } catch { }
+                [void]$Shared.Clients.Remove($client.Id)
+                continue
+            }
+            if ($result.Count -gt 0) {
+                [void]$client.RecvCarry.Append([Text.Encoding]::UTF8.GetString($client.RecvBuffer, 0, $result.Count))
+            }
+            if ($result.EndOfMessage) {
+                $raw = $client.RecvCarry.ToString()
+                [void]$client.RecvCarry.Clear()
+                if (-not [string]::IsNullOrWhiteSpace($raw)) {
+                    Invoke-WufwWsHandleMessage -Client $client -Raw $raw -Shared $Shared -AiEndpoint $AiEndpoint
+                }
+            }
+            if ($client.Socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
+                $client.RecvTask = $client.Socket.ReceiveAsync(
+                    [ArraySegment[byte]]::new($client.RecvBuffer),
+                    [System.Threading.CancellationToken]::None
+                )
+            }
+            else {
+                [void]$Shared.Clients.Remove($client.Id)
+            }
+        }
+        catch {
+            try { [void]$Shared.Clients.Remove($client.Id) } catch { }
+        }
     }
 }
 
@@ -289,10 +358,39 @@ function Invoke-WufwWsHandleMessage {
                             $detail.data.srcClass = Get-WufwAddressClass "$($row.src)"
                             $detail.data.dstClass = Get-WufwAddressClass "$($row.dst)"
                         }
+                        if (Get-Command -Name 'Get-WufwServiceLabel' -ErrorAction SilentlyContinue) {
+                            $detail.data.service = Get-WufwServiceLabel "$($row.port)"
+                        }
                         if (Get-Command -Name 'Find-WufwMatchingDeclaredRule' -ErrorAction SilentlyContinue) {
                             $state = Get-WufwState
-                            $match = Find-WufwMatchingDeclaredRule -Source "$($row.src)" -Destination "$($row.dst)" -Port "$($row.port)" -Protocol "$($row.proto)" -Direction "$($row.dir)" -State $state
-                            if ($match) { $detail.data.matched = $match }
+                            $path = switch ("$($row.dir)".ToUpperInvariant()) {
+                                'OUT' { 'SEND' }
+                                'SEND' { 'SEND' }
+                                default { 'RECEIVE' }
+                            }
+                            $entry = [pscustomobject]@{
+                                SrcIp       = "$($row.src)"
+                                DstIp       = "$($row.dst)"
+                                DstPort     = "$($row.port)"
+                                SrcPort     = "$($row.srcPort)"
+                                Protocol    = "$($row.proto)"
+                                Path        = $path
+                                Action      = "$($row.action)"
+                                Application = "$($row.app)"
+                            }
+                            $match = Find-WufwMatchingDeclaredRule -Entry $entry -State $state
+                            if ($match) {
+                                $detail.data.matched = $match
+                                $detail.data.ruleText = "$($match.Text)"
+                            }
+                            $suggest = $null
+                            if (Get-Command -Name 'ConvertTo-WufwFlowRuleText' -ErrorAction SilentlyContinue) {
+                                $suggest = ConvertTo-WufwFlowRuleText ([pscustomobject]@{
+                                    Src = $row.src; Dst = $row.dst; Port = $row.port
+                                    Proto = $row.proto; Dir = $(if ($path -eq 'SEND') { 'OUT' } else { 'IN' })
+                                })
+                            }
+                            if ($suggest) { $detail.data.suggested = $suggest }
                         }
                         if (Get-Command -Name 'Get-WufwListeningProcess' -ErrorAction SilentlyContinue) {
                             $lp = Get-WufwListeningProcess -Port "$($row.port)" -Protocol "$($row.proto)"
@@ -368,7 +466,7 @@ function Invoke-WufwDashboardRoute {
     }
 
     try {
-        # --- WebSocket upgrade ---
+        # --- WebSocket upgrade (não bloqueia o loop HTTP) ---
         if ($path -eq '/ws' -and $request.IsWebSocketRequest) {
             $client = Add-WufwWsClient -Context $Context -Shared $Shared
             if ($client) {
@@ -387,20 +485,19 @@ function Invoke-WufwDashboardRoute {
                     $stateMsg = [ordered]@{ type = 'state'; ts = ([DateTimeOffset]::UtcNow.ToString('o')); data = $stateData }
                     Send-WufwWsMessage $client ($stateMsg | ConvertTo-Json -Depth 8 -Compress)
                 }
-
-                try {
-                    $buf = [byte[]]::new(8192)
-                    while ($client.Socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
-                        $result = $client.Socket.ReceiveAsync([ArraySegment[byte]]::new($buf), [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
-                        if ($result.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) {
-                            $client.Socket.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, '', [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
-                            break
-                        }
-                        $raw = [Text.Encoding]::UTF8.GetString($buf, 0, $result.Count)
-                        Invoke-WufwWsHandleMessage -Client $client -Raw $raw -Shared $Shared -AiEndpoint $AiEndpoint
-                    }
-                } catch { }
-                try { [void]$Shared.Clients.Remove($client.Id) } catch { }
+                if ($Shared.ContextLine) {
+                    Send-WufwWsMessage $client (([ordered]@{ type = 'context'; ts = ([DateTimeOffset]::UtcNow.ToString('o')); data = $Shared.ContextLine } | ConvertTo-Json -Compress))
+                }
+                if (@($Shared.BlindSpots).Count -gt 0) {
+                    Send-WufwWsMessage $client (([ordered]@{ type = 'blindspots'; ts = ([DateTimeOffset]::UtcNow.ToString('o')); data = @($Shared.BlindSpots) } | ConvertTo-Json -Compress))
+                }
+                if (-not $Shared.LogAccessible) {
+                    Send-WufwWsMessage $client (([ordered]@{
+                        type = 'events-lost'
+                        ts   = ([DateTimeOffset]::UtcNow.ToString('o'))
+                        data = [ordered]@{ message = 'log do firewall inacessivel ou vazio'; lost = 0 }
+                    } | ConvertTo-Json -Compress))
+                }
             }
             return
         }
@@ -451,8 +548,11 @@ function Invoke-WufwDashboardRoute {
                 $state = $null; $drift = $null
                 try { $state = Get-WufwState } catch { }
                 try {
-                    if (Get-Command -Name 'Test-WufwDrift' -ErrorAction SilentlyContinue) {
-                        $drift = Test-WufwDrift
+                    if (-not (Test-WufwAdmin)) {
+                        $drift = $null
+                    }
+                    elseif ($state -and (Get-Command -Name 'Test-WufwDrift' -ErrorAction SilentlyContinue)) {
+                        $drift = [bool](Test-WufwDrift -State $state)
                     }
                 } catch { $drift = $null }
                 $body = [ordered]@{
@@ -462,6 +562,7 @@ function Invoke-WufwDashboardRoute {
                     drift    = $drift
                     generation = if ($state) { [int]$state.generation } else { 0 }
                     elevated = [bool]$Shared.Elevated
+                    logAccessible = [bool]$Shared.LogAccessible
                 }
                 Send-WufwJsonResponse $response ($body | ConvertTo-Json -Depth 8 -Compress)
             }
@@ -510,12 +611,49 @@ function Invoke-WufwDashboardRoute {
                 $lines = 200
                 $qs = $request.Url.Query
                 if ($qs -match '[?&]lines=(\d+)') { $lines = [Math]::Min([int]$Matches[1], 5000) }
+                $wantDrops = $qs -match '[?&]drops=true'
+                $wantAllows = $qs -match '[?&]allows=true'
+                $portFilter = $null; $protoFilter = $null; $fromFilter = $null
+                if ($qs -match '[?&]port=([^&]+)') { $portFilter = [uri]::UnescapeDataString($Matches[1]) }
+                if ($qs -match '[?&]proto=([^&]+)') { $protoFilter = [uri]::UnescapeDataString($Matches[1]).ToUpperInvariant() }
+                if ($qs -match '[?&]from=([^&]+)') { $fromFilter = [uri]::UnescapeDataString($Matches[1]) }
+
                 $logData = @()
                 try {
-                    if (Get-Command -Name 'Read-WufwTrafficEntries' -ErrorAction SilentlyContinue) {
-                        $entries = Read-WufwTrafficEntries -FromEnd -MaxLines $lines
-                        $logData = @($entries)
+                    $source = @()
+                    if ($Shared.Buffer -and $Shared.Buffer.Count -gt 0) {
+                        $source = @($Shared.Buffer)
                     }
+                    elseif (Get-Command -Name 'New-WufwTrafficReader' -ErrorAction SilentlyContinue) {
+                        $filter = @{ Source = 'file' }
+                        $reader = New-WufwTrafficReader -Filter $filter -FromEnd:$false
+                        $source = @(Read-WufwTrafficEntries $reader)
+                    }
+                    if ($wantDrops) { $source = @($source | Where-Object { $_.Action -eq 'DROP' }) }
+                    if ($wantAllows) { $source = @($source | Where-Object { $_.Action -eq 'ALLOW' }) }
+                    if ($portFilter) { $source = @($source | Where-Object { "$($_.DstPort)" -eq $portFilter }) }
+                    if ($protoFilter) {
+                        $source = @($source | Where-Object {
+                            (Normalize-WufwLogProtocol $_.Protocol) -eq (Normalize-WufwLogProtocol $protoFilter)
+                        })
+                    }
+                    if ($fromFilter) { $source = @($source | Where-Object { "$($_.SrcIp)" -like "*$fromFilter*" }) }
+                    if ($source.Count -gt $lines) {
+                        $source = @($source | Select-Object -Last $lines)
+                    }
+                    $logData = @(foreach ($e in $source) {
+                        [ordered]@{
+                            ts     = if ($e.Time) { ([DateTimeOffset]$e.Time).ToString('o') } else { $null }
+                            action = "$($e.Action)"
+                            proto  = "$(Normalize-WufwLogProtocol $e.Protocol)"
+                            src    = "$($e.SrcIp)"
+                            srcPort = "$($e.SrcPort)"
+                            dst    = "$($e.DstIp)"
+                            dstPort = "$($e.DstPort)"
+                            dir    = "$($e.Path)"
+                            app    = "$($e.Application)"
+                        }
+                    })
                 } catch { }
                 Send-WufwJsonResponse $response ($logData | ConvertTo-Json -Depth 6 -Compress)
             }
@@ -524,10 +662,10 @@ function Invoke-WufwDashboardRoute {
                 $range = '24h'
                 $qs = $request.Url.Query
                 if ($qs -match '[?&]range=(24h|7d|30d)') { $range = $Matches[1] }
-                $history = @()
+                $history = [ordered]@{ buckets = @(); topSources = @(); topPorts = @() }
                 try {
                     if (Get-Command -Name 'Get-WufwHistory' -ErrorAction SilentlyContinue) {
-                        $history = @(Get-WufwHistory -Range $range)
+                        $history = Get-WufwHistory -Range $range
                     }
                 } catch { }
                 Send-WufwJsonResponse $response ($history | ConvertTo-Json -Depth 6 -Compress)
@@ -678,82 +816,152 @@ function Invoke-WufwDashboardTick {
     if ($Shared.Paused) { return }
 
     $now = [DateTimeOffset]::UtcNow
-    $windowSeconds = [int]$Shared.Window
+    $windowSeconds = [Math]::Max(5, [int]$Shared.Window)
+    $bufferCap = if ($Shared.BufferCap) { [int]$Shared.BufferCap } else { 50000 }
 
-    # Read state
+    # Estado WUFW
     $state = $null
     try { $state = Get-WufwState } catch { }
     $Shared.State = $state
 
-    # Build summary from log
-    $summary = $null
-    $alerts = @()
-    try {
-        if (Get-Command -Name 'Get-WufwLogSummary' -ErrorAction SilentlyContinue) {
-            $summary = Get-WufwLogSummary -WindowSeconds $windowSeconds -Direction 'RECEIVE'
+    # Reader incremental (file tail), criado uma vez
+    if (-not $Shared.Reader) {
+        try {
+            $filter = @{ Source = 'file' }
+            $Shared.Reader = New-WufwTrafficReader -Filter $filter -FromEnd:$true
+            $Shared.LogAccessible = $true
         }
-    } catch { }
-
-    if (-not $summary) {
-        $summary = @{
-            Total = 0; Allowed = 0; Dropped = 0
-            In = @{ Total = 0 }; Out = @{ Total = 0 }
-            Noise = 0; Lost = 0
-            TopFlows = @(); TopSources = @(); TopDestinations = @()
-            TopPorts = @(); TopProtocols = @(); TopApps = @()
-            FlowCount = 0; OtherFlows = 0; NoPortCount = 0
+        catch {
+            $Shared.LogAccessible = $false
+            $Shared.Reader = $null
         }
     }
 
-    # Alerts
-    try {
-        if (Get-Command -Name 'Get-WufwMonitorAlerts' -ErrorAction SilentlyContinue) {
-            $alerts = @(Get-WufwMonitorAlerts)
+    # Ler novos eventos e manter janela deslizante
+    $newEntries = @()
+    if ($Shared.Reader) {
+        try {
+            $newEntries = @(Read-WufwTrafficEntries $Shared.Reader)
+            $Shared.LogAccessible = $true
         }
-    } catch { }
+        catch {
+            $Shared.LogAccessible = $false
+            $newEntries = @()
+        }
+    }
+
+    $buffer = $Shared.Buffer
+    foreach ($e in $newEntries) {
+        if (-not $e.Time) { $e | Add-Member -NotePropertyName Time -NotePropertyValue (Get-Date) -Force }
+        if ($e.Action -eq 'INFO-EVENTS-LOST') {
+            $Shared.Session.Lost++
+        }
+        else {
+            $Shared.Session.Total++
+            if ($e.Action -eq 'DROP') { $Shared.Session.Dropped++ }
+            elseif ($e.Action -eq 'ALLOW') { $Shared.Session.Allowed++ }
+        }
+        [void]$buffer.Add($e)
+    }
+
+    $cutoff = (Get-Date).AddSeconds(-$windowSeconds)
+    if ($buffer.Count -gt 0) {
+        $kept = [Collections.Generic.List[object]]::new()
+        foreach ($e in $buffer) {
+            if ($e.Time -ge $cutoff) { [void]$kept.Add($e) }
+        }
+        if ($kept.Count -gt $bufferCap) {
+            $kept.RemoveRange(0, $kept.Count - $bufferCap)
+        }
+        $Shared.Buffer = $kept
+        $buffer = $kept
+    }
+
+    # Visão filtrada (runtime) — a captura permanece intacta
+    $visible = @($buffer)
+    if ($Shared.DropsOnly) { $visible = @($visible | Where-Object { $_.Action -ne 'ALLOW' }) }
+    elseif ($Shared.AllowsOnly) { $visible = @($visible | Where-Object { $_.Action -ne 'DROP' }) }
+    if ($Shared.RuntimeFilter -and (Get-Command -Name 'ConvertFrom-WufwLogFilterArgs' -ErrorAction SilentlyContinue)) {
+        try {
+            $tokens = @("$($Shared.RuntimeFilter)" -split '\s+' | Where-Object { $_ })
+            if ($tokens.Count -gt 0) {
+                $rt = ConvertFrom-WufwLogFilterArgs $tokens
+                $visible = @($visible | Where-Object { Test-WufwLogFilter $_ $rt })
+            }
+        } catch { }
+    }
+
+    $summary = Get-WufwLogSummary -Entries $visible -Top 20 -IncludeNoise:([bool]$Shared.ShowNoise)
+    $Shared.Summary = $summary
+
+    # Alertas da janela + novas origens externas
+    $alerts = @(Get-WufwMonitorAlerts -Entries $visible)
+    if (-not $Shared.KnownSources) { $Shared.KnownSources = @{} }
+    foreach ($src in @(Get-WufwNewExternalSources -Entries $visible -Known $Shared.KnownSources)) {
+        $alerts += @{ Type = 'newsource'; Source = $src; Text = "novo endereço externo na janela: $src" }
+    }
     $Shared.Alerts = $alerts
 
-    # Sparkline
-    $total = [int]$summary.Total
-    if (-not $Shared.ContainsKey('_sparkBuffer')) {
-        $Shared['_sparkBuffer'] = [Collections.Generic.List[int]]::new()
-    }
+    # Contexto e blind spots (paridade com o monitor TUI)
+    $contextLine = $null
+    $blindSpots = @()
+    try {
+        if (Get-Command -Name 'Get-WufwMonitorContextLine' -ErrorAction SilentlyContinue) {
+            $contextLine = Get-WufwMonitorContextLine -State $state -NowUtc $now
+        }
+        if (Get-Command -Name 'Get-WufwMonitorBlindSpots' -ErrorAction SilentlyContinue) {
+            $blindSpots = @(Get-WufwMonitorBlindSpots -Source 'file' -State $state -EtwFlags $null)
+        }
+        if (-not $Shared.LogAccessible) {
+            $blindSpots += 'log do firewall inacessivel — painel de trafego ficara vazio ate o ACL/caminho ser corrigido'
+        }
+    } catch { }
+    $Shared.ContextLine = $contextLine
+    $Shared.BlindSpots = $blindSpots
+
+    # Sparkline (eventos novos por tick, nao o total da janela)
     $sparkBuffer = $Shared['_sparkBuffer']
-    [void]$sparkBuffer.Add($total)
+    if (-not $sparkBuffer) {
+        $sparkBuffer = [Collections.Generic.List[int]]::new()
+        $Shared['_sparkBuffer'] = $sparkBuffer
+    }
+    [void]$sparkBuffer.Add(@($newEntries).Count)
     if ($sparkBuffer.Count -gt 40) { $sparkBuffer.RemoveAt(0) }
 
     # History tick
     try {
         if (Get-Command -Name 'Add-WufwHistoryTick' -ErrorAction SilentlyContinue) {
-            Add-WufwHistoryTick -Summary $summary -Alerts $alerts
+            Add-WufwHistoryTick -Summary $summary -Alerts $alerts -Now $now
         }
     } catch { }
 
-    # Notifications
+    # Notifications (toast)
     try {
         if ($alerts.Count -gt 0 -and (Get-Command -Name 'Test-WufwAlertNotifications' -ErrorAction SilentlyContinue)) {
             Test-WufwAlertNotifications -Alerts $alerts -State $state
         }
     } catch { }
 
-    # Update session stats
-    $Shared.Session.Total += $total
-    $Shared.Session.Allowed += [int]$summary.Allowed
-    $Shared.Session.Dropped += [int]$summary.Dropped
-    $Shared.Session.Lost += [int]$summary.Lost
+    if ($Shared.Clients.Count -eq 0) { return }
 
-    # Build and broadcast traffic message
+    # Broadcast traffic
     $msg = New-WufwWsTrafficMessage -Summary $summary -Sparkline @($sparkBuffer.ToArray()) -EffectiveSeconds $windowSeconds
     Send-WufwWsBroadcast -Shared $Shared -Message $msg
 
-    # Broadcast state if clients exist
-    if ($Shared.Clients.Count -gt 0 -and $state) {
+    # Broadcast state
+    if ($state) {
+        $drift = $null
+        try {
+            if ($Shared.Elevated -and (Get-Command -Name 'Test-WufwDrift' -ErrorAction SilentlyContinue)) {
+                $drift = [bool](Test-WufwDrift -State $state)
+            }
+        } catch { $drift = $null }
         $tmpRules = @()
         if ($state.rules) {
             foreach ($r in $state.rules) {
                 $exp = $null
                 try { $exp = "$($r.expiresAt)" } catch { }
-                $tmpRules += [ordered]@{ id = "$($r.id)"; expiresAt = $exp }
+                if ($exp) { $tmpRules += [ordered]@{ id = "$($r.id)"; expiresAt = $exp } }
             }
         }
         $stateMsg = [ordered]@{
@@ -763,24 +971,41 @@ function Invoke-WufwDashboardTick {
                 active     = [bool]$state.enabled
                 defaults   = $state.defaults
                 logging    = "$($state.logging)"
-                drift      = $null
+                drift      = $drift
                 generation = [int]$state.generation
                 temporary  = $tmpRules
+                elevated   = [bool]$Shared.Elevated
+                logAccessible = [bool]$Shared.LogAccessible
             }
         }
         Send-WufwWsBroadcast -Shared $Shared -Message ($stateMsg | ConvertTo-Json -Depth 8 -Compress)
     }
 
     # Broadcast alerts
-    if ($alerts.Count -gt 0 -and $Shared.Clients.Count -gt 0) {
-        foreach ($alert in $alerts) {
-            $alertMsg = [ordered]@{
-                type = 'alert'
-                ts   = ($now.ToString('o'))
-                data = $alert
-            }
-            Send-WufwWsBroadcast -Shared $Shared -Message ($alertMsg | ConvertTo-Json -Depth 6 -Compress)
+    foreach ($alert in $alerts) {
+        $alertMsg = [ordered]@{
+            type = 'alert'
+            ts   = ($now.ToString('o'))
+            data = $alert
         }
+        Send-WufwWsBroadcast -Shared $Shared -Message ($alertMsg | ConvertTo-Json -Depth 6 -Compress)
+    }
+
+    # Context / blindspots — só reenvia quando muda
+    if ("$contextLine" -ne "$($Shared._lastContext)") {
+        $Shared._lastContext = $contextLine
+        if ($contextLine) {
+            Send-WufwWsBroadcast -Shared $Shared -Message (([ordered]@{
+                type = 'context'; ts = ($now.ToString('o')); data = $contextLine
+            } | ConvertTo-Json -Compress))
+        }
+    }
+    $blindKey = (@($blindSpots) -join '|')
+    if ($blindKey -ne "$($Shared._lastBlind)") {
+        $Shared._lastBlind = $blindKey
+        Send-WufwWsBroadcast -Shared $Shared -Message (([ordered]@{
+            type = 'blindspots'; ts = ($now.ToString('o')); data = @($blindSpots)
+        } | ConvertTo-Json -Compress))
     }
 }
 
@@ -858,7 +1083,7 @@ function Start-WufwDashboard {
     try {
         while ($listener.IsListening) {
             $ctxTask = $listener.GetContextAsync()
-            $waited = $ctxTask.Wait(500)
+            $waited = $ctxTask.Wait(200)
 
             if ($waited -and $ctxTask.IsCompleted -and -not $ctxTask.IsFaulted) {
                 $context = $ctxTask.Result
@@ -869,6 +1094,9 @@ function Start-WufwDashboard {
                     Write-WufwConsole "  Erro no request: $($_.Exception.Message)" 'DarkGray'
                 }
             }
+
+            # Poll WebSocket receives (nao bloqueia o loop HTTP)
+            try { Receive-WufwWsClients -Shared $shared -AiEndpoint $AiEndpoint } catch { }
 
             # Run collector every 2 seconds
             $now = [DateTime]::UtcNow

@@ -5,36 +5,138 @@ function Add-WufwHistoryTick {
     }
     $file = Join-Path $script:HistoryDir ($Now.ToString('yyyy-MM-dd') + '.jsonl')
     $tick = [ordered]@{
-        t     = $Now.ToString('o')
-        total = [int]$Summary.Total
-        allow = [int]$Summary.Allowed
-        drop  = [int]$Summary.Dropped
-        'in'  = [int]$Summary.In.Total
-        out   = [int]$Summary.Out.Total
-        noise = [int]$Summary.Noise
-        lost  = [int]$Summary.Lost
+        t      = $Now.ToString('o')
+        total  = [int]$Summary.Total
+        allow  = [int]$Summary.Allowed
+        drop   = [int]$Summary.Dropped
+        'in'   = [int]$Summary.In.Total
+        out    = [int]$Summary.Out.Total
+        noise  = [int]$Summary.Noise
+        lost   = [int]$Summary.Lost
         alerts = @($Alerts)
+        topSources = @(
+            foreach ($r in @($Summary.TopSources | Select-Object -First 10)) {
+                [ordered]@{ key = "$($r.Key)"; total = [int]$r.Total; drop = [int]$r.Dropped }
+            }
+        )
+        topPorts = @(
+            foreach ($r in @($Summary.TopPorts | Select-Object -First 10)) {
+                [ordered]@{ port = "$($r.Key)"; total = [int]$r.Total; drop = [int]$r.Dropped }
+            }
+        )
     }
-    $line = ($tick | ConvertTo-Json -Compress -Depth 3)
+    $line = ($tick | ConvertTo-Json -Compress -Depth 4)
     try { [IO.File]::AppendAllText($file, $line + "`n", [Text.UTF8Encoding]::new($false)) } catch { }
 }
 
 function Get-WufwHistory {
     param([string]$Range = '24h')
-    if (-not (Test-Path -LiteralPath $script:HistoryDir)) { return @() }
+    if (-not (Test-Path -LiteralPath $script:HistoryDir)) {
+        return [ordered]@{ buckets = @(); topSources = @(); topPorts = @(); range = $Range }
+    }
+
     $now = [DateTimeOffset]::UtcNow
     $days = switch ($Range) { '24h' { 1 } '7d' { 7 } '30d' { 30 } default { 1 } }
     $start = $now.AddDays(-$days)
-    $entries = New-Object System.Collections.ArrayList
+    $raw = New-Object System.Collections.ArrayList
+
     foreach ($file in @(Get-ChildItem -LiteralPath $script:HistoryDir -Filter '*.jsonl' -ErrorAction SilentlyContinue | Sort-Object Name)) {
-        $fileDate = [DateTimeOffset]::ParseExact($file.BaseName, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        try {
+            $fileDay = [DateTime]::ParseExact($file.BaseName, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+            $fileDate = [DateTimeOffset]::new($fileDay, [TimeSpan]::Zero)
+        } catch { continue }
         if ($fileDate -lt $start.Date) { continue }
         foreach ($line in @(Get-Content -LiteralPath $file.FullName -Encoding UTF8 -ErrorAction SilentlyContinue)) {
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
-            try { [void]$entries.Add(($line | ConvertFrom-Json)) } catch { }
+            try {
+                $obj = $line | ConvertFrom-Json
+                $ts = [DateTimeOffset]::Parse(
+                    "$($obj.t)",
+                    [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::RoundtripKind
+                )
+                if ($ts -lt $start) { continue }
+                [void]$raw.Add($obj)
+            } catch { }
         }
     }
-    return @($entries.ToArray())
+
+    # 24h: ticks crus; 7d: buckets de 1h; 30d: buckets de 1 dia.
+    $bucketSeconds = switch ($Range) {
+        '24h' { 0 }
+        '7d'  { 3600 }
+        '30d' { 86400 }
+        default { 0 }
+    }
+
+    $buckets = New-Object System.Collections.ArrayList
+    if ($bucketSeconds -le 0) {
+        foreach ($e in $raw) { [void]$buckets.Add($e) }
+    }
+    else {
+        $map = [ordered]@{}
+        foreach ($e in $raw) {
+            try {
+                $ts = [DateTimeOffset]::Parse(
+                    "$($e.t)",
+                    [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::RoundtripKind
+                )
+            } catch { continue }
+            $epoch = [int64]([Math]::Floor($ts.ToUnixTimeSeconds() / $bucketSeconds) * $bucketSeconds)
+            $key = "$epoch"
+            if (-not $map.Contains($key)) {
+                $map[$key] = [ordered]@{
+                    t       = ([DateTimeOffset]::FromUnixTimeSeconds($epoch)).ToString('o')
+                    total   = 0; allow = 0; drop = 0
+                    'in'    = 0; out = 0; noise = 0; lost = 0
+                    samples = 0
+                }
+            }
+            $b = $map[$key]
+            $b.total += [int]$e.total
+            $b.allow += [int]$e.allow
+            $b.drop  += [int]$e.drop
+            $b.'in'  += [int]$e.'in'
+            $b.out   += [int]$e.out
+            $b.noise += [int]$e.noise
+            $b.lost  += [int]$e.lost
+            $b.samples++
+        }
+        foreach ($k in @($map.Keys)) { [void]$buckets.Add($map[$k]) }
+    }
+
+    $srcMap = @{}; $portMap = @{}
+    foreach ($e in $raw) {
+        foreach ($s in @($e.topSources)) {
+            $k = "$($s.key)"
+            if (-not $k) { continue }
+            if (-not $srcMap.ContainsKey($k)) { $srcMap[$k] = @{ key = $k; total = 0; drop = 0 } }
+            $srcMap[$k].total += [int]$s.total
+            $srcMap[$k].drop  += [int]$s.drop
+        }
+        foreach ($p in @($e.topPorts)) {
+            $k = "$($p.port)"
+            if (-not $k) { continue }
+            if (-not $portMap.ContainsKey($k)) { $portMap[$k] = @{ port = $k; total = 0; drop = 0 } }
+            $portMap[$k].total += [int]$p.total
+            $portMap[$k].drop  += [int]$p.drop
+        }
+    }
+
+    $topSources = @(
+        $srcMap.Values | Sort-Object @{ Expression = { $_.total }; Descending = $true } | Select-Object -First 20
+    )
+    $topPorts = @(
+        $portMap.Values | Sort-Object @{ Expression = { $_.total }; Descending = $true } | Select-Object -First 20
+    )
+
+    return [ordered]@{
+        buckets    = @($buckets.ToArray())
+        topSources = @($topSources)
+        topPorts   = @($topPorts)
+        range      = $Range
+    }
 }
 
 function Remove-WufwHistoryOld {
@@ -43,7 +145,8 @@ function Remove-WufwHistoryOld {
     $cutoff = [DateTimeOffset]::UtcNow.AddDays(-$KeepDays)
     foreach ($file in @(Get-ChildItem -LiteralPath $script:HistoryDir -Filter '*.jsonl' -ErrorAction SilentlyContinue)) {
         try {
-            $fileDate = [DateTimeOffset]::ParseExact($file.BaseName, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+            $fileDay = [DateTime]::ParseExact($file.BaseName, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+            $fileDate = [DateTimeOffset]::new($fileDay, [TimeSpan]::Zero)
             if ($fileDate -lt $cutoff) { Remove-Item -LiteralPath $file.FullName -Force }
         } catch { }
     }

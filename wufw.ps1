@@ -6501,8 +6501,8 @@ function Invoke-WufwSelfTest {
             $now = [DateTimeOffset]::UtcNow
             $summary = @{ Total=5; Allowed=3; Dropped=2; In=@{Total=4}; Out=@{Total=1}; Noise=0; Lost=0 }
             Add-WufwHistoryTick -Summary $summary -Alerts @() -Now $now
-            $data = @(Get-WufwHistory -Range '24h')
-            $data.Count -ge 1 -and $data[0].total -eq 5
+            $data = Get-WufwHistory -Range '24h'
+            @($data.buckets).Count -ge 1 -and $data.buckets[0].total -eq 5
         } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
     }
     Test-Case 'history: rotação remove arquivos antigos' {
@@ -6550,44 +6550,68 @@ function Invoke-WufwSelfTest {
 
 
     Test-Case 'advisor: set grava advisor.json com key cifrada' {
-        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $oldRoot = $script:Root
+        $tempRoot = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:Root = $tempRoot
         $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
         try {
             [void](New-Item -ItemType Directory -Path $script:Root -Force)
             Set-WufwAdvisorConfig -Endpoint 'http://localhost:11434/v1' -Key 'sk-test123' -Model $null
             $cfg = Get-WufwAdvisorConfig
             $cfg.endpoint -eq 'http://localhost:11434/v1' -and $cfg.keyEncrypted -and $cfg.keyEncrypted -ne 'sk-test123'
-        } finally { $script:Root = $oldRoot; $script:AdvisorPath = Join-Path $script:Root 'advisor.json'; if (Test-Path $script:Root) { Remove-Item $script:Root -Recurse -Force } }
+        } finally {
+            $script:Root = $oldRoot
+            $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+            if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
     Test-Case 'advisor: show mascara key corretamente' {
-        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $oldRoot = $script:Root
+        $tempRoot = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:Root = $tempRoot
         $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
         try {
             [void](New-Item -ItemType Directory -Path $script:Root -Force)
             Set-WufwAdvisorConfig -Endpoint 'http://localhost:11434/v1' -Key 'sk-abcdef123456' -Model $null
             $masked = Get-WufwAdvisorMaskedKey
             $masked -match '^sk-abcd' -and $masked -match '\*\*\*\*$'
-        } finally { $script:Root = $oldRoot; $script:AdvisorPath = Join-Path $script:Root 'advisor.json'; if (Test-Path $script:Root) { Remove-Item $script:Root -Recurse -Force } }
+        } finally {
+            $script:Root = $oldRoot
+            $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+            if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
     Test-Case 'advisor: clear remove advisor.json' {
-        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $oldRoot = $script:Root
+        $tempRoot = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:Root = $tempRoot
         $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
         try {
             [void](New-Item -ItemType Directory -Path $script:Root -Force)
             Set-WufwAdvisorConfig -Endpoint 'http://x' -Key 'sk-y' -Model $null
             Remove-WufwAdvisorConfig
             -not (Test-Path -LiteralPath $script:AdvisorPath)
-        } finally { $script:Root = $oldRoot; $script:AdvisorPath = Join-Path $script:Root 'advisor.json'; if (Test-Path $script:Root) { Remove-Item $script:Root -Recurse -Force } }
+        } finally {
+            $script:Root = $oldRoot
+            $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+            if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
     Test-Case 'advisor: DPAPI round-trip decifra corretamente' {
-        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $oldRoot = $script:Root
+        $tempRoot = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:Root = $tempRoot
         $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
         try {
             [void](New-Item -ItemType Directory -Path $script:Root -Force)
             Set-WufwAdvisorConfig -Endpoint 'http://localhost:11434/v1' -Key 'sk-roundtrip999' -Model 'llama3'
             $key = Get-WufwAdvisorDecryptedKey
             $key -eq 'sk-roundtrip999'
-        } finally { $script:Root = $oldRoot; $script:AdvisorPath = Join-Path $script:Root 'advisor.json'; if (Test-Path $script:Root) { Remove-Item $script:Root -Recurse -Force } }
+        } finally {
+            $script:Root = $oldRoot
+            $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+            if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
 
     Test-Case 'advisor expert: roteamento explain-block' {
@@ -6670,79 +6694,6 @@ function Write-WufwHelpBlock {
     }
 }
 
-function Invoke-WufwAdvisorCommand {
-    param([string[]]$Tokens)
-    $sub = if ($Tokens.Count) { $Tokens[0].ToLowerInvariant() } else { 'show' }
-    switch ($sub) {
-        'set' {
-            $endpoint = $null; $key = $null; $model = $null
-            for ($j = 1; $j -lt $Tokens.Count; $j++) {
-                switch ($Tokens[$j].ToLowerInvariant()) {
-                    '--endpoint' { if ($j + 1 -lt $Tokens.Count) { $endpoint = $Tokens[++$j] } else { throw '--endpoint exige uma URL.' } }
-                    '--key'      { if ($j + 1 -lt $Tokens.Count) { $key = $Tokens[++$j] } else { throw '--key exige uma chave.' } }
-                    '--model'    { if ($j + 1 -lt $Tokens.Count) { $model = $Tokens[++$j] } else { throw '--model exige um nome.' } }
-                    default      { throw "parâmetro desconhecido: '$($Tokens[$j])'" }
-                }
-            }
-            if (-not $endpoint -or -not $key) { throw 'uso: wufw advisor set --endpoint URL --key CHAVE [--model NOME]' }
-            if (-not [uri]::IsWellFormedUriString($endpoint, 'Absolute')) { throw "URL inválida: '$endpoint'" }
-            try { Add-Type -AssemblyName System.Security -ErrorAction Stop } catch { }
-            $bytes = [Text.Encoding]::UTF8.GetBytes($key)
-            $protected = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, 'CurrentUser')
-            $encrypted = [Convert]::ToBase64String($protected)
-            $config = [ordered]@{
-                version = 1; endpoint = $endpoint; keyEncrypted = $encrypted
-                model = $model; configuredAt = (Get-Date).ToString('o')
-                configuredBy = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-            }
-            Initialize-WufwStore
-            $tmp = "$($script:AdvisorPath).$([guid]::NewGuid().ToString('N')).tmp"
-            try {
-                [IO.File]::WriteAllText($tmp, ($config | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
-                Move-Item -LiteralPath $tmp -Destination $script:AdvisorPath -Force -ErrorAction Stop
-            } finally {
-                if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-            }
-            Protect-WufwStoreAcl
-            Write-Wufw "Consultor IA configurado: $endpoint"
-            break
-        }
-        'show' {
-            if (-not (Test-Path -LiteralPath $script:AdvisorPath)) {
-                Write-Wufw 'Consultor IA: não configurado. Use: wufw advisor set --endpoint URL --key CHAVE'
-                break
-            }
-            try { $raw = Get-Content -LiteralPath $script:AdvisorPath -Raw -Encoding UTF8; $cfg = ConvertFrom-Json $raw } catch { throw "configuração corrompida: $($script:AdvisorPath)" }
-            $masked = if ($cfg.keyEncrypted) {
-                try {
-                    $protectedBytes = [Convert]::FromBase64String($cfg.keyEncrypted)
-                    $plainBytes = [Security.Cryptography.ProtectedData]::Unprotect($protectedBytes, $null, 'CurrentUser')
-                    $plain = [Text.Encoding]::UTF8.GetString($plainBytes)
-                    if ($plain.Length -ge 8) { $plain.Substring(0, 4) + '...' + $plain.Substring($plain.Length - 4) } else { '****' }
-                } catch { '(não foi possível decifrar)' }
-            } else { '(nenhuma)' }
-            if ($script:Opt.Json) {
-                $data = [ordered]@{ endpoint = $cfg.endpoint; keyConfigured = [bool]$cfg.keyEncrypted; keyMasked = $masked; model = $cfg.model; configuredAt = $cfg.configuredAt }
-                Set-WufwResultData $data
-            } else {
-                Write-Wufw "Endpoint: $($cfg.endpoint)"
-                Write-Wufw "Key: $masked"
-                Write-Wufw "Model: $(if ($cfg.model) { $cfg.model } else { '(padrão)' })"
-                Write-Wufw "Configurado em: $($cfg.configuredAt)"
-            }
-            break
-        }
-        'clear' {
-            if (-not (Test-Path -LiteralPath $script:AdvisorPath)) { Write-Wufw 'Consultor IA: não configurado.'; break }
-            if ($script:Opt.Json -or $script:Opt.Force -or (Confirm-WufwAction 'Remover configuração do Consultor IA')) {
-                Remove-Item -LiteralPath $script:AdvisorPath -Force
-                Write-Wufw 'Configuração do Consultor IA removida.' 'Yellow'
-            }
-            break
-        }
-        default { throw 'uso: wufw advisor set --endpoint URL --key CHAVE [--model NOME] | wufw advisor show | wufw advisor clear' }
-    }
-}
 
 function Show-WufwHelp {
     param([string]$Topic = '')
@@ -7677,6 +7628,7 @@ try {
     if ($script:WufwShowVersion) { Set-WufwResultData ([ordered]@{version=$script:WufwVersion}); Write-Wufw "wufw $($script:WufwVersion)"; }
     elseif ($script:Opt.Dashboard) {
         if ($tokens.Count -gt 0) { throw "uso: wufw --dashboard [--dashboard-port N] [--no-open] [--ai-endpoint URL]" }
+        . (Join-Path $script:DashboardDir 'history.ps1')
         . (Join-Path $script:DashboardDir 'server.ps1')
         Start-WufwDashboard -Port $script:DashboardPort -NoOpen:$script:Opt.NoOpen -AiEndpoint $script:Opt.AiEndpoint
     }
