@@ -262,7 +262,9 @@ function wsDispatch(msg) {
 
     case 'alert':
       if (msg.data) {
-        const existing = t.alerts.find(a => a.id === msg.data.id);
+        const keyOf = (a) => a.id || [a.Type || a.type || '', a.Source || a.source || '', a.Text || a.text || ''].join('|');
+        const key = keyOf(msg.data);
+        const existing = t.alerts.find(a => keyOf(a) === key);
         if (!existing) t.alerts.push(msg.data);
         else Object.assign(existing, msg.data);
         // Remove expired

@@ -1,7 +1,7 @@
 function Add-WufwHistoryTick {
     param($Summary, $Alerts = @(), [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
     if (-not (Test-Path -LiteralPath $script:HistoryDir)) {
-        try { [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force) } catch { return }
+        try { [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force -ErrorAction Stop) } catch { return }
     }
     $file = Join-Path $script:HistoryDir ($Now.ToString('yyyy-MM-dd') + '.jsonl')
     $tick = [ordered]@{

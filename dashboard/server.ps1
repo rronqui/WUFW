@@ -173,7 +173,9 @@ function Add-WufwWsClient {
     #>
     param($Context, $Shared)
     try {
-        $wsContext = $Context.AcceptWebSocketAsync($null).GetAwaiter().GetResult()
+        # PowerShell coage $null -> "" em parâmetros [string]; .NET rejeita
+        # subProtocol vazio. [NullString]::Value passa null real ao overload.
+        $wsContext = $Context.AcceptWebSocketAsync([NullString]::Value).GetAwaiter().GetResult()
         $recvBuf = [byte[]]::new(8192)
         $socket = $wsContext.WebSocket
         $client = [ordered]@{
@@ -460,6 +462,7 @@ function Invoke-WufwDashboardRoute {
     $response = $Context.Response
     $path     = $request.Url.AbsolutePath.ToLowerInvariant()
     $method   = $request.HttpMethod.ToUpperInvariant()
+    $wsAccepted = $false
 
     # Apply security headers to every response
     $secHeaders = Get-WufwSecurityHeaders
@@ -472,6 +475,7 @@ function Invoke-WufwDashboardRoute {
         if ($path -eq '/ws' -and $request.IsWebSocketRequest) {
             $client = Add-WufwWsClient -Context $Context -Shared $Shared
             if ($client) {
+                $wsAccepted = $true
                 $hello = [ordered]@{
                     type = 'hello'
                     ts   = ([DateTimeOffset]::UtcNow.ToString('o'))
@@ -773,7 +777,11 @@ function Invoke-WufwDashboardRoute {
         } catch { }
     }
     finally {
-        try { $response.OutputStream.Close() } catch { }
+        # Após AcceptWebSocketAsync o response HTTP é transferido ao socket WS;
+        # fechar OutputStream aqui derruba o handshake recém-aceito.
+        if (-not $wsAccepted) {
+            try { $response.OutputStream.Close() } catch { }
+        }
     }
 }
 
