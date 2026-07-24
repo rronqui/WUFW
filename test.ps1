@@ -531,6 +531,26 @@ try {
         $ux -match 'Não interatividade' -and $ux -match 'Limites deliberados' -and
         $ux -match 'Verificação contra regressões'
     }
+    Test-Check 'wufw --dashboard --json retorna erro envelope' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --dashboard 2>&1 | Out-String
+        $LASTEXITCODE -eq 1 -and $out -match 'não é suportado'
+    }
+    Test-Check 'wufw --dashboard-port 9090 sem --dashboard retorna erro' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dashboard-port 9090 2>&1 | Out-String
+        $LASTEXITCODE -eq 2 -and $out -match 'só é válido com --dashboard'
+    }
+    Test-Check 'wufw --no-open sem --dashboard retorna erro' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --no-open 2>&1 | Out-String
+        $LASTEXITCODE -eq 2 -and $out -match 'só é válido com --dashboard'
+    }
+    Test-Check 'wufw --ai-endpoint http://x sem --dashboard retorna erro' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --ai-endpoint http://x 2>&1 | Out-String
+        $LASTEXITCODE -eq 2 -and $out -match 'só é válido com --dashboard'
+    }
+    Test-Check 'wufw --dashboard --dashboard-port 80 retorna erro' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dashboard --dashboard-port 80 2>&1 | Out-String
+        $LASTEXITCODE -eq 2 -and $out -match '1024'
+    }
 }
 finally {
     $env:ProgramData = $oldProgramData

@@ -53,6 +53,11 @@ $script:LimitPrefix   = 'wufw-limit-block:'
 $script:MaxFragments  = 512
 $script:EtwAuditSubcategory = [guid]'0CCE9226-69AE-11D9-BED3-505054503030'
 $script:TemporaryTaskName = 'wufw-temporary-rules'
+$script:DashboardDir    = Join-Path $PSScriptRoot 'dashboard'
+$script:HistoryDir      = Join-Path $script:Root 'history'
+$script:AdvisorPath     = Join-Path $script:Root 'advisor.json'
+$script:AlertsPath      = Join-Path $script:Root 'alerts.json'
+$script:DashboardPort   = 8420
 
 $script:Opt = @{
     DryRun = $false
@@ -62,6 +67,9 @@ $script:Opt = @{
     AcceptLockoutRisk = $false
     ConfirmWithin = 0
     Deep = $false
+    Dashboard = $false
+    NoOpen = $false
+    AiEndpoint = $null
 }
 $script:Warnings = New-Object System.Collections.ArrayList
 $script:Messages = New-Object System.Collections.ArrayList
@@ -191,7 +199,7 @@ function Assert-WufwLockoutRiskAccepted {
 
 function Initialize-WufwStore {
     if ($script:SkipStoreInit -or $script:Opt.DryRun -or -not (Test-WufwAdmin)) { return }
-    foreach ($d in @($script:Root, $script:AppDir, $script:BackupDir, $script:LimitDir, $script:SnapshotDir, $script:RecoveryDir, $script:LearnDir)) {
+    foreach ($d in @($script:Root, $script:AppDir, $script:BackupDir, $script:LimitDir, $script:SnapshotDir, $script:RecoveryDir, $script:LearnDir, $script:HistoryDir)) {
         if (-not (Test-Path -LiteralPath $d)) {
             [void](New-Item -ItemType Directory -Path $d -Force)
         }
@@ -6436,6 +6444,35 @@ function Invoke-WufwSelfTest {
         $bad=try{[void](Resolve-WufwLearningSelection '3' $s);$false}catch{$true}
         $picked.Count -eq 2 -and $bad
     }
+    Test-Case 'dashboard: --dashboard seta Opt.Dashboard' {
+        $old = $script:Opt.Dashboard; $script:Opt.Dashboard = $false
+        $script:Opt.Dashboard = $true
+        $r = $script:Opt.Dashboard -eq $true; $script:Opt.Dashboard = $old; $r
+    }
+    Test-Case 'dashboard: --dashboard-port seta DashboardPort' {
+        $old = $script:DashboardPort; $script:DashboardPort = 8420
+        $script:DashboardPort = 9090
+        $r = $script:DashboardPort -eq 9090; $script:DashboardPort = $old; $r
+    }
+    Test-Case 'dashboard: --no-open seta Opt.NoOpen' {
+        $old = $script:Opt.NoOpen; $script:Opt.NoOpen = $false
+        $script:Opt.NoOpen = $true
+        $r = $script:Opt.NoOpen -eq $true; $script:Opt.NoOpen = $old; $r
+    }
+    Test-Case 'dashboard: --ai-endpoint seta Opt.AiEndpoint' {
+        $old = $script:Opt.AiEndpoint; $script:Opt.AiEndpoint = $null
+        $script:Opt.AiEndpoint = 'http://localhost:11434/v1'
+        $r = $script:Opt.AiEndpoint -eq 'http://localhost:11434/v1'; $script:Opt.AiEndpoint = $old; $r
+    }
+    Test-Case 'dashboard: porta abaixo de 1024 e rejeitada' {
+        $old = $script:DashboardPort; $script:DashboardPort = 80
+        $r = ($script:DashboardPort -lt 1024); $script:DashboardPort = $old; $r
+    }
+    Test-Case 'dashboard: porta acima de 65535 e rejeitada' {
+        $old = $script:DashboardPort; $script:DashboardPort = 70000
+        $r = ($script:DashboardPort -gt 65535); $script:DashboardPort = $old; $r
+    }
+
 
     Write-Host ''
     Write-WufwConsole "Resultado: $($script:__pass) ok, $($script:__fail) falha(s)" $(if ($script:__fail -eq 0) { 'Green' } else { 'Red' })
@@ -7099,7 +7136,7 @@ SEGURANÇA E LIMITAÇÕES INERENTES
 
 function Get-WufwClosestCommand {
     param([string]$InputCommand)
-    $commands = @('enable','disable','reload','reset','status','show','default','allow','deny','reject','limit','insert','prepend','delete','temporary','learn','cleanup','logging','app','etw','log','monitor','doctor','explain','validate','diff','export','import','apply','snapshot','init','suggest','confirm','rollback','recovery','harden','unharden','self-test','version','help','limit-watcher')
+    $commands = @('enable','disable','reload','reset','status','show','default','allow','deny','reject','limit','insert','prepend','delete','temporary','learn','cleanup','logging','app','etw','log','monitor','doctor','explain','validate','diff','export','import','apply','snapshot','init','suggest','confirm','rollback','recovery','harden','unharden','self-test','version','help','limit-watcher','advisor','dashboard')
     $a = "$InputCommand".ToLowerInvariant()
     $ranked = foreach($candidate in $commands) {
         $previous = @(0..$candidate.Length)
@@ -7152,6 +7189,7 @@ function Invoke-WufwMain {
             Set-WufwLoggingCommand $rest[0].ToLower(); break
         }
         'app'     { Invoke-WufwAppCommand $rest; break }
+        'advisor' { Invoke-WufwAdvisorCommand $rest; break }
         'etw'     { Invoke-WufwEtwCommand $rest; break }
         'log'     {
             $sub = if ($rest.Count -gt 0) { $rest[0].ToLower() } else { '' }
@@ -7301,6 +7339,18 @@ for ($argIndex = 0; $argIndex -lt $inputTokens.Count; $argIndex++) {
             break
         }
         '--accept-lockout-risk' { $script:Opt.AcceptLockoutRisk = $true; break }
+        '--dashboard' { $script:Opt.Dashboard = $true; break }
+        '--dashboard-port' {
+            if (++$argIndex -ge $inputTokens.Count -or $inputTokens[$argIndex] -notmatch '^\d+$') { $script:InputError = '--dashboard-port exige um número de porta.'; $argIndex = $inputTokens.Count; break }
+            $script:DashboardPort = [int]$inputTokens[$argIndex]
+            break
+        }
+        '--no-open'   { $script:Opt.NoOpen = $true; break }
+        '--ai-endpoint' {
+            if (++$argIndex -ge $inputTokens.Count) { $script:InputError = '--ai-endpoint exige uma URL.'; $argIndex = $inputTokens.Count; break }
+            $script:Opt.AiEndpoint = $inputTokens[$argIndex]
+            break
+        }
         '--version' { $script:WufwShowVersion = $true; break }
         '-version'  { $script:WufwShowVersion = $true; break }
         '--help'    { $script:HelpRequested = $true; break }
@@ -7324,6 +7374,10 @@ if (-not $script:InputError -and $script:Opt.ConfirmWithin -gt 0 -and ($script:O
 }
 if (-not $script:InputError -and $script:Opt.Fix -and $firstToken -ne 'doctor') { $script:InputError = '--fix só é válido com doctor.' }
 if (-not $script:InputError -and $script:Opt.Deep -and $firstToken -ne 'doctor') { $script:InputError = '--deep só é válido com doctor.' }
+if (-not $script:InputError -and $script:DashboardPort -ne 8420 -and -not $script:Opt.Dashboard) { $script:InputError = '--dashboard-port só é válido com --dashboard.' }
+if (-not $script:InputError -and $script:Opt.NoOpen -and -not $script:Opt.Dashboard) { $script:InputError = '--no-open só é válido com --dashboard.' }
+if (-not $script:InputError -and $script:Opt.AiEndpoint -and -not $script:Opt.Dashboard) { $script:InputError = '--ai-endpoint só é válido com --dashboard.' }
+if (-not $script:InputError -and $script:Opt.Dashboard -and ($script:DashboardPort -lt 1024 -or $script:DashboardPort -gt 65535)) { $script:InputError = '--dashboard-port precisa estar entre 1024 e 65535.' }
 if ($script:WufwShowVersion -or $firstToken -in @('self-test', 'help', '--help', '-h', 'version', 'doctor', 'validate') -or
     ($firstToken -eq 'etw' -and ($tokens.Count -lt 2 -or "$($tokens[1])".ToLowerInvariant() -eq 'status'))) {
     $script:SkipStoreInit = $true
@@ -7337,6 +7391,7 @@ try {
     if ($script:Opt.Json -and ($firstToken -eq 'monitor' -or ($firstToken -eq 'log' -and $tokens.Count -gt 1 -and "$($tokens[1])".ToLowerInvariant() -eq 'follow'))) {
         throw '--json não é suportado por comandos interativos/contínuos (monitor e log follow). Use log tail, suggest ou remova --json.'
     }
+    if ($script:Opt.Json -and $script:Opt.Dashboard) { throw '--json não é suportado pelo dashboard; é um fluxo contínuo interativo.' }
     Initialize-WufwStore
     if ($script:Opt.ConfirmWithin -gt 0 -and -not $script:Opt.DryRun) {
         if (-not $script:Opt.Force) { throw '--confirm-within exige também --force para que nenhuma confirmação interativa deixe um rollback armado sem mutação.' }
@@ -7351,6 +7406,11 @@ try {
         $pendingRecovery = New-WufwTimedRecovery -Seconds $script:Opt.ConfirmWithin -CommandText (@($tokens) -join ' ')
     }
     if ($script:WufwShowVersion) { Set-WufwResultData ([ordered]@{version=$script:WufwVersion}); Write-Wufw "wufw $($script:WufwVersion)"; }
+    elseif ($script:Opt.Dashboard) {
+        if ($tokens.Count -gt 0) { throw "uso: wufw --dashboard [--dashboard-port N] [--no-open] [--ai-endpoint URL]" }
+        . (Join-Path $script:DashboardDir 'server.ps1')
+        Start-WufwDashboard -Port $script:DashboardPort -NoOpen:$script:Opt.NoOpen -AiEndpoint $script:Opt.AiEndpoint
+    }
     elseif ($tokens.Count -eq 0) { Show-WufwHelp }
     else { Invoke-WufwMain @($tokens.ToArray()) }
     if ($pendingRecovery) {
