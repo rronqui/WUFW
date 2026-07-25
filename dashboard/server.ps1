@@ -484,8 +484,8 @@ function Invoke-WufwWsHandleMessage {
                                 if ($lp -is [string]) { $detail.data.listening = $lp }
                                 else {
                                     $name = "$($lp.ProcessName)"; if (-not $name) { $name = "$($lp.Name)" }
-                                    $pid  = "$($lp.Id)"; if (-not $pid) { $pid = "$($lp.ProcessId)" }
-                                    $detail.data.listening = if ($name -or $pid) { "$name (PID $pid)" } else { "$lp" }
+                                    $procId = "$($lp.Id)"; if (-not $procId) { $procId = "$($lp.ProcessId)" }
+                                    $detail.data.listening = if ($name -or $procId) { "$name (PID $procId)" } else { "$lp" }
                                 }
                             }
                         }
@@ -562,6 +562,29 @@ function Invoke-WufwDashboardRoute {
     try {
         # --- WebSocket upgrade (não bloqueia o loop HTTP) ---
         if ($path -eq '/ws' -and $request.IsWebSocketRequest) {
+            # CSWSH: browsers sempre enviam Origin. Aceitar só localhost/127.0.0.1 na porta do listener.
+            # Origin ausente = cliente não-browser (ClientWebSocket/tools) — permitido.
+            $origin = $null
+            try { $origin = "$($request.Headers['Origin'])" } catch { $origin = $null }
+            if (-not [string]::IsNullOrWhiteSpace($origin)) {
+                $allowed = $false
+                try {
+                    $ou = [uri]$origin
+                    $hostOk = $ou.Host -in @('localhost', '127.0.0.1', '[::1]', '::1')
+                    $portOk = ($ou.Port -eq $request.LocalEndPoint.Port) -or ($ou.IsDefaultPort -and $request.LocalEndPoint.Port -in @(80, 443))
+                    $schemeOk = $ou.Scheme -in @('http', 'https')
+                    $allowed = $hostOk -and $portOk -and $schemeOk
+                } catch { $allowed = $false }
+                if (-not $allowed) {
+                    Write-WufwConsole "  WS recusado: Origin não permitida ($origin)" 'Yellow'
+                    $response.StatusCode = 403
+                    $body = [Text.Encoding]::UTF8.GetBytes('{"error":"origin nao permitida"}')
+                    $response.ContentLength64 = $body.Length
+                    $response.OutputStream.Write($body, 0, $body.Length)
+                    return
+                }
+            }
+
             $client = Add-WufwWsClient -Context $Context -Shared $Shared
             if ($client) {
                 $wsAccepted = $true
