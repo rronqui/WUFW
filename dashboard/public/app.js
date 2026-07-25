@@ -666,6 +666,34 @@ function wufwApp() {
       this._focusRelease = trapFocus(el);
     },
 
+    /* --- alertas acionáveis ------------------------------------------------
+       Um portscan aparecia como texto morto. Pior: o alerta dura 120s mas as
+       linhas somem da janela em 60s, então o operador lia "tocou 20 portas" e
+       não tinha mais como ver a evidência. Estas ações ligam detecção →
+       evidência → correção. O painel é somente leitura: o comando é copiado,
+       nunca executado. */
+    verEvidencia(alerta) {
+      if (!alerta || !alerta.source) return;
+      const gf = Alpine.store('globalFilter');
+      gf.from = alerta.source;
+      gf.action = 'drop';
+      this.updateFilterLabel();
+      sendViewState();
+      this.setView('traffic');
+    },
+
+    comandoDeBloqueio(alerta) {
+      if (!alerta || !alerta.source) return '';
+      return 'wufw deny in from ' + alerta.source + ' to any';
+    },
+
+    copiarBloqueio(alerta) {
+      const cmd = this.comandoDeBloqueio(alerta);
+      if (cmd) { copyToClipboard(cmd); this.copiado = alerta.id || alerta.source; 
+                 setTimeout(() => { this.copiado = null; }, 2000); }
+    },
+    copiado: null,
+
     openHelp() { this.showHelp = true; },
     closeHelp() { this.showHelp = false; },
     closeDetail() { Alpine.store('traffic').detailOpen = false; },
@@ -919,6 +947,26 @@ function wufwTrafficPanel() {
       return ['O log pode ter alguns segundos de atraso.'];
     },
 
+    // O KPI conta a janela inteira; a tabela lista só o que passou pelo corte
+    // e pelo filtro de ruído. Sem fechar essa conta na tela, o operador vê
+    // "31 eventos" sobre uma tabela que soma 12 e não sabe o que sumiu.
+    get reconciliacao() {
+      const s = this.summary;
+      if (!s) return null;
+      const listado = this.filteredRows.reduce((a, r) => a + (r.total || 0), 0);
+      const ocultoRuido = Alpine.store('traffic').showNoise ? 0 : (s.noise || 0);
+      const foraDoCorte = {
+        flows: s.otherFlows, sources: s.otherSources, destinations: s.otherDestinations,
+        ports: s.otherPorts, protocols: s.otherProtocols, apps: s.otherApps
+      }[this.mode] || 0;
+      const partes = [];
+      partes.push(listado + ' listado(s)');
+      if (ocultoRuido > 0) partes.push(ocultoRuido + ' de ruído oculto(s)');
+      if (foraDoCorte > 0) partes.push(foraDoCorte + ' linha(s) além do top 20');
+      if (this.mode === 'ports' && s.noPortCount > 0) partes.push(s.noPortCount + ' sem porta');
+      return { total: s.total, texto: partes.join(' · ') };
+    },
+
     sortBy(col) {
       if (this.sortCol === col) {
         this.sortDir = this.sortDir === 'asc' ? 'desc' : 'asc';
@@ -957,6 +1005,9 @@ function wufwTrafficPanel() {
     },
 
     openDetail(row) {
+      // A janela desliza a cada 2s: a linha pode sumir entre o render e o
+      // clique. Sem guarda, o drawer abria quebrado.
+      if (!row) return;
       const t = Alpine.store('traffic');
       t.detail = row;
       // Preenche stats localmente; o servidor enriquece matched/listening/classes
@@ -1010,7 +1061,14 @@ function wufwTrafficPanel() {
           return (row.src || '') + ' → ' + (row.dst || '') + ':' + (row.port || '*') + '/' + (row.proto || '') + ' [' + (row.dir || '') + ']' + (row.service ? ' ' + row.service : '');
         case 'sources': return row.key || row.src || '';
         case 'destinations': return row.key || row.dst || '';
-        case 'ports': return (row.port || '') + (row.service ? ' (' + row.service + ')' : '') + (row.ratio != null ? ' [' + Math.round(row.ratio * 100) + '% drop]' : '');
+        case 'ports': {
+          // protos ('TCP+UDP') em vez de proto: 443 carrega TCP e QUIC/UDP e
+          // o rótulo antigo afirmava só o primeiro protocolo visto.
+          const pr = row.protos || row.proto || '';
+          return (row.port || '') + (pr ? '/' + pr : '') +
+                 (row.service ? ' (' + row.service + ')' : '') +
+                 (row.ratio > 0 ? ' [' + Math.round(row.ratio * 100) + '% drop]' : '');
+        }
         case 'protocols': return row.proto || row.protocol || '';
         case 'apps': return row.app || row.name || '';
         default: return '';

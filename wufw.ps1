@@ -4837,6 +4837,17 @@ function Get-WufwLogSummary {
         # Port/Proto/Dir explícitos além da Key: a TUI rotula por Key, mas o
         # dashboard monta rótulo, treemap, donut e filtros a partir dos campos.
         & $bump $ports $e.DstPort $e @{ Port = $e.DstPort; Proto = $proto; Service = (Get-WufwServiceLabel $e.DstPort) }
+        # Uma porta carrega mais de um protocolo (443 = TCP e QUIC/UDP). O
+        # Extra do bump só vale na criação da linha, então o primeiro evento
+        # rotulava a porta inteira — e o drill-down consultava o processo em
+        # escuta e a regra declarada com o protocolo errado.
+        if ($e.DstPort) {
+            $portRow = $ports[$e.DstPort]
+            if ($portRow) {
+                if (-not $portRow.ProtoSet) { $portRow.ProtoSet = @{} }
+                $portRow.ProtoSet[$proto] = $true
+            }
+        }
         & $bump $protos "$proto $dirLabel" $e @{ Proto = $proto; Dir = $dirLabel }
         if ($e.Application) { & $bump $apps "$($e.Application)" $e $null }
         $flowKey = "$($e.SrcIp)|$($e.DstIp)|$($e.DstPort)|$proto|$dirLabel"
@@ -4844,6 +4855,15 @@ function Get-WufwLogSummary {
             Src = $e.SrcIp; Dst = $e.DstIp; Port = $e.DstPort; Proto = $proto; Dir = $dirLabel
             Service = (Get-WufwServiceLabel $e.DstPort)
         }
+    }
+
+    # Materializa o conjunto de protocolos por porta em texto ('TCP+UDP').
+    foreach ($row in @($ports.Values)) {
+        if ($row.ProtoSet) {
+            $row.Protos = ((@($row.ProtoSet.Keys) | Sort-Object) -join '+')
+            [void]$row.Remove('ProtoSet')
+        }
+        if (-not $row.Protos) { $row.Protos = "$($row.Proto)" }
     }
 
     $sortRows = {
@@ -6792,6 +6812,34 @@ function Invoke-WufwSelfTest {
             foreach ($h in 20, 12, 1) { Add-WufwHistoryTick -Summary $summary -Alerts @() -Now $now.AddHours(-$h) }
             @((Get-WufwHistory -Range '24h').buckets).Count -eq 3
         } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
+    }
+    Test-Case 'summary: porta com dois protocolos lista os dois' {
+        # 443 carrega TCP e QUIC/UDP. O Extra do bump só vale na criação da
+        # linha, então o primeiro evento rotulava a porta inteira — e o
+        # drill-down consultava escuta e regra com o protocolo errado.
+        $entries = @(
+            [pscustomobject]@{ Time=(Get-Date); Action='ALLOW'; Protocol='TCP'; SrcIp='192.168.0.10'; DstIp='104.18.32.47'; SrcPort='51000'; DstPort='443'; Path='SEND' }
+            [pscustomobject]@{ Time=(Get-Date); Action='ALLOW'; Protocol='UDP'; SrcIp='192.168.0.10'; DstIp='160.79.104.10'; SrcPort='51001'; DstPort='443'; Path='SEND' }
+            [pscustomobject]@{ Time=(Get-Date); Action='ALLOW'; Protocol='TCP'; SrcIp='192.168.0.10'; DstIp='1.1.1.1'; SrcPort='51002'; DstPort='80'; Path='SEND' }
+        )
+        $sum = Get-WufwLogSummary -Entries $entries -Top 10
+        $p443 = @($sum.TopPorts | Where-Object { "$($_.Key)" -eq '443' })[0]
+        $p80  = @($sum.TopPorts | Where-Object { "$($_.Key)" -eq '80' })[0]
+        "$($p443.Protos)" -eq 'TCP+UDP' -and "$($p80.Protos)" -eq 'TCP'
+    }
+    Test-Case 'summary: NoPortCount ignora ruído, igual às listas' {
+        # O rodapé "N eventos sem porta ficam fora desta visão" contava também
+        # o ruído, que já estava fora por outro motivo: errava por várias vezes.
+        $entries = @(
+            # ruído: multicast UDP em porta de descoberta, sem porta de destino útil
+            [pscustomobject]@{ Time=(Get-Date); Action='ALLOW'; Protocol='UDP'; SrcIp='192.168.0.10'; DstIp='224.0.0.251'; SrcPort='5353'; DstPort=$null; Path='SEND' }
+            [pscustomobject]@{ Time=(Get-Date); Action='DROP'; Protocol='ICMP'; SrcIp='203.0.113.5'; DstIp='192.168.0.10'; SrcPort=$null; DstPort=$null; Path='RECEIVE' }
+            [pscustomobject]@{ Time=(Get-Date); Action='ALLOW'; Protocol='TCP'; SrcIp='192.168.0.10'; DstIp='1.1.1.1'; SrcPort='51002'; DstPort='443'; Path='SEND' }
+        )
+        $sum = Get-WufwLogSummary -Entries $entries -Top 10 -IncludeNoise:$false
+        $comPorta = (@($sum.TopPorts) | Measure-Object -Property Total -Sum).Sum
+        # visíveis = total - ruído; e visíveis = comPorta + semPorta
+        ($sum.Total - $sum.Noise) -eq ([int]$comPorta + $sum.NoPortCount)
     }
     Test-Case 'summary: portas e protocolos expõem Port/Proto além da Key' {
         $entries = @(

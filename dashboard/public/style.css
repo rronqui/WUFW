@@ -960,3 +960,13 @@ button.kpi:hover { border-color: var(--accent); }
 .toggle input[type="checkbox"] { min-width: 32px; min-height: 24px; }
 .btn-small { min-height: 26px; }
 .chip-remove { min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; }
+
+/* Reconciliação do contador com a tabela: o operador precisa fechar a conta
+   sem sair da tela. */
+.table-reconcile { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.reconcile-total { font-weight: 600; color: var(--text-primary); }
+.reconcile-sep { color: var(--text-muted); }
+
+/* Ações do alerta: detecção -> evidência -> correção, sem sair da tela. */
+.alert-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.alert-actions .btn-small { background: var(--bg-card); }

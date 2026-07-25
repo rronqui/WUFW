@@ -131,6 +131,9 @@ function ConvertTo-WufwDashboardRow {
     $dst = & $get $Row @('Dst','dst','Destination','destination')
     $port = & $get $Row @('Port','port')
     $proto = & $get $Row @('Proto','proto','Protocol','protocol')
+    # Conjunto real de protocolos da porta ('TCP+UDP'); só existe nas linhas
+    # da visão de portas. Sem isto o rótulo afirmava um protocolo só.
+    $protos = & $get $Row @('Protos','protos')
     $dir = & $get $Row @('Dir','dir','Direction','direction')
     $service = & $get $Row @('Service','service')
     $class = & $get $Row @('Class','class')
@@ -150,6 +153,7 @@ function ConvertTo-WufwDashboardRow {
         dst     = if ($null -ne $dst) { "$dst" } else { $null }
         port    = if ($null -ne $port) { "$port" } else { $null }
         proto   = if ($null -ne $proto) { "$proto" } else { $null }
+        protos  = if ($null -ne $protos) { "$protos" } else { $null }
         dir     = if ($null -ne $dir) { "$dir" } else { $null }
         service = if ($null -ne $service) { "$service" } else { $null }
         class   = if ($null -ne $class) { "$class" } else { $null }
@@ -245,6 +249,13 @@ function New-WufwWsTrafficMessage {
         topApps    = @(ConvertTo-WufwDashboardRows $Summary.TopApps)
         flowCount  = [int]$Summary.FlowCount
         otherFlows = [int]$Summary.OtherFlows
+        # Quantas linhas ficaram fora do corte em CADA visão. Antes só fluxos
+        # tinha esse contador: nas outras visões, linhas sumiam em silêncio.
+        otherSources = [int]$Summary.OtherSources
+        otherDestinations = [int]$Summary.OtherDestinations
+        otherPorts = [int]$Summary.OtherPorts
+        otherProtocols = [int]$Summary.OtherProtocols
+        otherApps  = [int]$Summary.OtherApps
         noPortCount = [int]$Summary.NoPortCount
         lastEventAge = $lastEventAge
         sparkline  = @($Sparkline)

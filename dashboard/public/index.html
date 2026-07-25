@@ -216,6 +216,18 @@
                         <span x-show="a.evidence" x-text="a.evidence + ' evidências'"></span>
                         <span class="alert-ttl" x-show="a.remaining" x-text="a.remaining + 's restantes'"></span>
                       </div>
+                      <!-- Da detecção para a ação. O alerta dura 120s mas as
+                           linhas somem da janela em 60s: sem "ver evidência" o
+                           operador perde o rastro. O comando é copiado, nunca
+                           executado — o painel é somente leitura. -->
+                      <div class="alert-actions" x-show="a.source">
+                        <button class="btn-small" @click="verEvidencia(a)"
+                                :aria-label="'Ver o tráfego bloqueado de ' + a.source">Ver evidência</button>
+                        <button class="btn-small" @click="copiarBloqueio(a)"
+                                :title="comandoDeBloqueio(a)"
+                                :aria-label="'Copiar comando para bloquear ' + a.source"
+                                x-text="copiado === (a.id || a.source) ? 'copiado ✓' : 'Copiar bloqueio'"></button>
+                      </div>
                     </div>
                   </div>
                 </template>
@@ -412,11 +424,15 @@
                     </tbody>
                   </table>
                 </div>
-                <div class="table-footer" x-show="$store.traffic.summary?.otherFlows > 0">
-                  <span x-text="'…e mais ' + ($store.traffic.summary?.otherFlows ?? 0) + ' fluxo(s) nesta visão'"></span>
-                </div>
-                <div class="table-footer" x-show="$store.traffic.summary?.noPortCount > 0 && mode === 'ports'">
-                  <span x-text="'(' + ($store.traffic.summary?.noPortCount ?? 0) + ' evento(s) sem porta — ICMP e afins ficam fora desta visão)'"></span>
+                <!-- Reconciliação: fecha a conta entre o contador da janela e o
+                     que a tabela lista. Antes o painel dizia "31 eventos" sobre
+                     uma tabela somando 12, sem explicar os 19 que faltavam. -->
+                <div class="table-footer table-reconcile" x-show="reconciliacao">
+                  <span class="reconcile-total" x-text="(reconciliacao?.total ?? 0) + ' evento(s) na janela'"></span>
+                  <span class="reconcile-sep" aria-hidden="true">=</span>
+                  <span x-text="reconciliacao?.texto"></span>
+                  <button class="btn-text btn-small" x-show="!$store.traffic.showNoise && ($store.traffic.summary?.noise ?? 0) > 0"
+                          @click="$store.traffic.showNoise = true; sendView()">mostrar ruído</button>
                 </div>
               </div>
 
