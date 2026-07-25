@@ -4633,7 +4633,7 @@ function ConvertFrom-WufwLogFilterArgs {
     if ($filter.Protocol) {
         $filter.Protocols = @(foreach ($p in @($filter.Protocol -split ',')) {
             $v = Normalize-WufwLogProtocol $p.Trim()
-            if ($v -notin @('TCP', 'UDP', 'ICMPV4', 'ICMPV6')) { throw "protocolo inválido no filtro: '$($p.Trim())'." }
+            if ($v -notin @('TCP', 'UDP', 'ICMPV4', 'ICMPV6', 'IGMP', 'GRE', 'ESP', 'AH', 'SCTP', 'IPV6')) { throw "protocolo inválido no filtro: '$($p.Trim())'." }
             $v
         })
     }
@@ -4683,9 +4683,21 @@ function Get-WufwLogFilterLabel {
 
 function Normalize-WufwLogProtocol {
     param([string]$Protocol)
+    # O pfirewall.log escreve o NÚMERO do protocolo IP quando não é TCP/UDP/ICMP
+    # (ex.: "2" para IGMP). Números conhecidos são traduzidos; o resto fica cru.
     switch ("$Protocol".ToUpperInvariant()) {
         'ICMP' { 'ICMPV4' }
         'IPV6-ICMP' { 'ICMPV6' }
+        '1' { 'ICMPV4' }
+        '2' { 'IGMP' }
+        '6' { 'TCP' }
+        '17' { 'UDP' }
+        '41' { 'IPV6' }
+        '47' { 'GRE' }
+        '50' { 'ESP' }
+        '51' { 'AH' }
+        '58' { 'ICMPV6' }
+        '132' { 'SCTP' }
         default { "$Protocol".ToUpperInvariant() }
     }
 }
@@ -4700,7 +4712,8 @@ $script:WufwKnownServicePorts = @{
     '135'='RPC';'137'='NetBIOS';'138'='NetBIOS';'139'='NetBIOS';'143'='IMAP'
     '161'='SNMP';'389'='LDAP';'443'='HTTPS';'445'='SMB';'465'='SMTPS';'514'='Syslog'
     '587'='SMTP';'636'='LDAPS';'853'='DoT';'993'='IMAPS';'995'='POP3S';'1433'='MSSQL'
-    '1900'='SSDP';'3306'='MySQL';'3389'='RDP';'3702'='WS-Discovery';'5353'='mDNS'
+    '1900'='SSDP';'3306'='MySQL';'3389'='RDP';'3478'='STUN';'3702'='WS-Discovery'
+    '5351'='NAT-PMP';'5353'='mDNS'
     '5355'='LLMNR';'5432'='PostgreSQL';'5985'='WinRM';'5986'='WinRM-TLS';'6379'='Redis'
     '8080'='HTTP-alt';'8443'='HTTPS-alt';'27017'='MongoDB'
 }
@@ -4721,6 +4734,9 @@ function Get-WufwAddressClass {
     if ($addr.AddressFamily -eq 'InterNetwork') {
         if ($b[0] -eq 127) { return 'loopback' }
         if ($b[0] -eq 10 -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) -or ($b[0] -eq 192 -and $b[1] -eq 168)) { return 'rede local' }
+        # 100.64.0.0/10 (RFC 6598, CGNAT) é usado por VPNs como Tailscale; não é
+        # internet pública e não deve disparar alerta de origem externa nova.
+        if ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127) { return 'cgnat/vpn' }
         if ($b[0] -eq 169 -and $b[1] -eq 254) { return 'link-local' }
         if ($b[0] -ge 224 -and $b[0] -le 239) { return 'multicast' }
         if ($Ip -eq '255.255.255.255') { return 'broadcast' }
@@ -4806,7 +4822,6 @@ function Get-WufwLogSummary {
             if (-not $firstTime -or $e.Time -lt $firstTime) { $firstTime = $e.Time }
             if (-not $lastTime -or $e.Time -gt $lastTime) { $lastTime = $e.Time }
         }
-        if (-not $e.DstPort) { $noPort++ }
         $isNoise = Test-WufwNoiseEntry $e
         if ($isNoise) {
             $noise++
@@ -4815,6 +4830,7 @@ function Get-WufwLogSummary {
 
         $proto = Normalize-WufwLogProtocol $e.Protocol
         $dirLabel = switch ($e.Path) { 'RECEIVE' { 'IN' } 'SEND' { 'OUT' } default { '?' } }
+        if (-not $e.DstPort) { $noPort++ }
 
         & $bump $sources $e.SrcIp $e @{ Class = (Get-WufwAddressClass $e.SrcIp) }
         & $bump $dests $e.DstIp $e @{ Class = (Get-WufwAddressClass $e.DstIp) }
@@ -4854,10 +4870,15 @@ function Get-WufwLogSummary {
         TopProtocols    = @(& $sortRows $protos)
         TopApps         = @(& $sortRows $apps)
         FlowCount       = $flows.Count
-        OtherFlows      = [Math]::Max(0, $flows.Count - $Top)
         # ICMP e afins não têm porta: a visão "portas" os omite e o rodapé do
         # painel precisa dizer quantos eventos ficaram de fora.
         NoPortCount     = $noPort
+        OtherFlows      = [Math]::Max(0, $flows.Count - $Top)
+        OtherSources    = [Math]::Max(0, $sources.Count - $Top)
+        OtherDestinations = [Math]::Max(0, $dests.Count - $Top)
+        OtherPorts      = [Math]::Max(0, $ports.Count - $Top)
+        OtherProtocols  = [Math]::Max(0, $protos.Count - $Top)
+        OtherApps       = [Math]::Max(0, $apps.Count - $Top)
     }
 }
 
@@ -5276,7 +5297,8 @@ function Format-WufwMonitorScreen {
             $line = ('{0}{1,7} {2,6} {3,6}  {4}' -f $sel, $r.Total, $r.Allowed, $r.Dropped, $label)
             $color = if ($View.Selected -eq $idx -and -not $View.Detail) { 'White' }
             elseif ($r.Dropped -gt 0 -and $r.Allowed -eq 0) { 'Red' }
-            elseif ($r.Allowed -gt 0 -and $r.Dropped -eq 0) { 'Green' }
+            elseif ($r.Dropped -gt 0) { 'Yellow' }
+            elseif ($r.Allowed -gt 0) { 'Green' }
             else { 'Gray' }
             & $add (Limit-WufwText $line $w) $color
             $idx++
@@ -5288,8 +5310,20 @@ function Format-WufwMonitorScreen {
         else { "  (ruído de rede local: $($Summary.Noise) eventos fora das listas — [n] exibe)" }
         & $add (Limit-WufwText $noiseLine $w) 'DarkGray'
     }
-    if ($mode -eq 'flows' -and $Summary.OtherFlows -gt 0) {
-        & $add "  …e mais $($Summary.OtherFlows) fluxo(s)" 'DarkGray'
+    # Nenhuma visão corta silenciosamente: o que ficou de fora é sempre contado.
+    $othersCut = switch ($mode) {
+        'flows' { @($Summary.OtherFlows, 'fluxo(s)') }
+        'sources' { @($Summary.OtherSources, 'origem(ns)') }
+        'destinations' { @($Summary.OtherDestinations, 'destino(s)') }
+        'ports' { @($Summary.OtherPorts, 'porta(s)') }
+        'protocols' { @($Summary.OtherProtocols, 'protocolo(s)') }
+        'apps' { @($Summary.OtherApps, 'aplicação(ões)') }
+    }
+    if ([int]$othersCut[0] -gt 0) {
+        & $add "  …e mais $($othersCut[0]) $($othersCut[1]) nesta visão" 'DarkGray'
+    }
+    if ($mode -eq 'ports' -and [int]$Summary.NoPortCount -gt 0) {
+        & $add "  ($($Summary.NoPortCount) evento(s) sem porta — ICMP e afins ficam fora desta visão)" 'DarkGray'
     }
 
     if ($View.Detail) {
@@ -5784,6 +5818,7 @@ function Invoke-WufwLogSummaryCommand {
         windowSeconds = $Filter.Window; windowed = $windowed.Count
         top = $(if ($null -eq $Filter.Top) { 20 } else { [int]$Filter.Top })
         flowCount = $sum.FlowCount
+        noPort = $sum.NoPortCount
         totals = [ordered]@{
             total = $sum.Total; allowed = $sum.Allowed; dropped = $sum.Dropped
             lost = $sum.Lost; noise = $sum.Noise
@@ -6158,6 +6193,9 @@ function Invoke-WufwSelfTest {
     Test-Case 'classificação: classe de endereço por família' {
         (Get-WufwAddressClass '192.168.1.10') -eq 'rede local' -and
         (Get-WufwAddressClass '8.8.8.8') -eq 'internet' -and
+        (Get-WufwAddressClass '100.93.112.11') -eq 'cgnat/vpn' -and
+        (Get-WufwAddressClass '100.63.0.1') -eq 'internet' -and
+        (Get-WufwAddressClass '100.128.0.1') -eq 'internet' -and
         (Get-WufwAddressClass '239.255.255.250') -eq 'multicast' -and
         (Get-WufwAddressClass '127.0.0.1') -eq 'loopback' -and
         (Get-WufwAddressClass 'fe80::1') -eq 'link-local' -and
@@ -6165,6 +6203,7 @@ function Invoke-WufwSelfTest {
     }
     Test-Case 'classificação: nome de serviço por porta conhecida' {
         (Get-WufwServiceLabel '445') -eq 'SMB' -and (Get-WufwServiceLabel '3389') -eq 'RDP' -and
+        (Get-WufwServiceLabel '3478') -eq 'STUN' -and (Get-WufwServiceLabel '5351') -eq 'NAT-PMP' -and
         (Get-WufwServiceLabel '49152') -eq '' -and (Get-WufwServiceLabel $null) -eq ''
     }
     Test-Case 'classificação: ruído de descoberta local é identificado' {
@@ -6246,6 +6285,35 @@ function Invoke-WufwSelfTest {
         $allows -match '\[SÓ ALLOWS\]' -and $allows -notmatch '\[SÓ DROPS\]' -and
         $allows -match '\[a\]llows'
     }
+    Test-Case 'log: números de protocolo conhecidos são traduzidos' {
+        $igmp = ConvertFrom-WufwLogLine '2026-07-22 09:15:08 DROP 2 192.168.15.1 224.0.0.1 - - 60 - - - - - - - RECEIVE'
+        $f = ConvertFrom-WufwLogFilterArgs @('--proto', 'igmp')
+        (Normalize-WufwLogProtocol '2') -eq 'IGMP' -and
+        (Normalize-WufwLogProtocol '47') -eq 'GRE' -and
+        (Normalize-WufwLogProtocol '58') -eq 'ICMPV6' -and
+        (Normalize-WufwLogProtocol '99') -eq '99' -and
+        (Test-WufwLogFilter $igmp $f) -and
+        (Get-WufwLogSummary -Entries @($igmp) -IncludeNoise $true).TopFlows[0].Proto -eq 'IGMP'
+    }
+    Test-Case 'monitor: linha mista recebe destaque amarelo' {
+        $mix = Get-WufwLogSummary -Entries @((ConvertFrom-WufwLogLine $sampleDrop), (ConvertFrom-WufwLogLine ($sampleDrop -replace 'DROP', 'ALLOW'))) -Top 5
+        $screen = @(Format-WufwMonitorScreen -Summary $mix -View @{ Window = 60; Mode = 'flows'; Path = 'X'; Width = 110; Selected = -1 })
+        $row = @($screen | Where-Object { $_.Text -match '203\.0\.113\.9' })[0]
+        $mix.TopFlows[0].Allowed -eq 1 -and $mix.TopFlows[0].Dropped -eq 1 -and $row.Color -eq 'Yellow'
+    }
+    Test-Case 'monitor: cortes e eventos sem porta são anunciados por visão' {
+        $many = @(for ($i = 1; $i -le 8; $i++) {
+            [pscustomobject]@{ Time=(Get-Date); Action='DROP'; Protocol='TCP'; SrcIp="203.0.113.$i"
+                DstIp='10.0.0.2'; SrcPort='50000'; DstPort='445'; Path='RECEIVE'; Application=$null }
+        }) + @([pscustomobject]@{ Time=(Get-Date); Action='DROP'; Protocol='ICMP'; SrcIp='10.0.0.9'
+            DstIp='10.0.0.2'; SrcPort=$null; DstPort=$null; Path='RECEIVE'; Application=$null })
+        $sum = Get-WufwLogSummary -Entries $many -Top 5
+        $srcScreen = @(Format-WufwMonitorScreen -Summary $sum -View @{ Window = 60; Mode = 'sources'; Path = 'X'; Width = 110 } | ForEach-Object { $_.Text }) -join "`n"
+        $portScreen = @(Format-WufwMonitorScreen -Summary $sum -View @{ Window = 60; Mode = 'ports'; Path = 'X'; Width = 110 } | ForEach-Object { $_.Text }) -join "`n"
+        $sum.OtherSources -eq 4 -and $sum.NoPortCount -eq 1 -and
+        $srcScreen -match 'e mais 4 origem' -and
+        $portScreen -match '1 evento\(s\) sem porta'
+    }
     Test-Case 'log: --top é validado e aceita 0 como todos' {
         $zero = ConvertFrom-WufwLogFilterArgs @('--top', '0')
         $fifty = ConvertFrom-WufwLogFilterArgs @('--top', '50')
@@ -6269,7 +6337,8 @@ function Invoke-WufwSelfTest {
         $known = @{}
         $ext = [pscustomobject]@{ Path='RECEIVE'; SrcIp='203.0.113.50' }
         $lan = [pscustomobject]@{ Path='RECEIVE'; SrcIp='192.168.1.9' }
-        $first = @(Get-WufwNewExternalSources @($ext, $lan) $known)
+        $vpn = [pscustomobject]@{ Path='RECEIVE'; SrcIp='100.93.112.11' }
+        $first = @(Get-WufwNewExternalSources @($ext, $lan, $vpn) $known)
         $second = @(Get-WufwNewExternalSources @($ext) $known)
         $first.Count -eq 1 -and $first[0] -eq '203.0.113.50' -and $second.Count -eq 0
     }

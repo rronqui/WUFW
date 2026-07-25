@@ -553,7 +553,7 @@ O autoteste não chama cmdlets mutáveis do firewall. A suíte cobre intervalos,
 endereços, máscaras, parser, validação de ações, precedência, hardening,
 correlação de `limit`, parser do log, filtros ricos, classificação de tráfego,
 agregações e detecções do monitor, ETW, ciclo de vida, auditoria conservadora,
-aprendizagem e renderização. Os 108 testes puros e 61 testes externos usam
+aprendizagem e renderização. Os 111 testes puros e 61 testes externos usam
 `%ProgramData%` isolado. Caminhos NetSecurity precisam de testes de integração
 em VM Windows com snapshot, incluindo GPO, reboot e sessão remota.
 

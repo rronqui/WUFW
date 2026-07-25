@@ -603,13 +603,21 @@ Filtros compartilhados por `log tail`, `log follow`, `log summary` e `monitor`:
 `WUFW_LOG` substitui os caminhos somente para fonte `file`, útil em testes.
 Na fonte `file`, linhas `ICMP` com endereços IPv6 são normalizadas como
 ICMPv6 (o `pfirewall.log` não distingue as duas famílias). Endereços IPv6 com
-porta são exibidos entre colchetes (`[fe80::1]:53`).
+porta são exibidos entre colchetes (`[fe80::1]:53`). Números de protocolo IP
+conhecidos são traduzidos (2=IGMP, 47=GRE, 50=ESP, 51=AH, 58=ICMPv6, 132=SCTP)
+e aceitos em `--proto`; números desconhecidos aparecem crus. A classificação
+de endereços reconhece 100.64.0.0/10 (RFC 6598) como `cgnat/vpn` — típico de
+VPNs como Tailscale — e essa classe nunca dispara alerta de origem externa.
 
 O painel `monitor` abre na visão de fluxos (origem → destino:porta/proto com
 nome de serviço) e possui seis visões: `1` fluxos, `2` origens, `3` destinos,
 `4` portas, `5` protocolos por direção, `6` aplicações (somente ETW); `s`
 cicla. Cada visão lista até 20 linhas, ajustadas à altura real do console
-para o rodapé e os alertas nunca serem cortados. `↑`/`↓` selecionam, `Enter` abre o detalhe do fluxo (classe do
+para o rodapé e os alertas nunca serem cortados. Nenhuma visão corta
+silenciosamente: o que ficou de fora aparece como "…e mais N nesta visão", e a
+visão de portas declara quantos eventos sem porta (ICMP e afins) existem na
+janela. Linhas só com bloqueios são vermelhas, só com permissões são verdes e
+mistas são amarelas. `↑`/`↓` selecionam, `Enter` abre o detalhe do fluxo (classe do
 endereço, regra declarada provável, processo escutando na porta local) e, no
 detalhe, `Enter` aplica o fluxo como filtro instantâneo; `r` mostra a regra
 sugerida — o monitor nunca aplica regras. `f` abre filtro em runtime com a
@@ -785,7 +793,7 @@ wufw etw status
 
 | Camada | Cobertura |
 |---|---|
-| `self-test` | 108 testes puros: parser, endereços, precedência, logs, ETW, IDs, schema v4, expiração/lifecycle, auditoria, aprendizagem, filtros ricos, classificação de tráfego, agregações do monitor, detecções e renderização |
+| `self-test` | 111 testes puros: parser, endereços, precedência, logs, ETW, IDs, schema v4, expiração/lifecycle, auditoria, aprendizagem, filtros ricos, classificação de tráfego, agregações do monitor, detecções e renderização |
 | `test.ps1` | 61 testes de parser, ajuda/UX, documentação, timestamps, `log summary`/filtros e cenários CLI/dry-run/JSON isolados |
 | `integration-vm.ps1` | 17 etapas destrutivas/reversíveis em VM sem rota padrão |
 
