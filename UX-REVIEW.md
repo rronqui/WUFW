@@ -37,6 +37,29 @@ explicável e seguro por padrão.
 | Desinstalação | Tornar consequências e recuperação visíveis | resumo prévio, recusas de combinações inseguras e restauração antes da remoção |
 | Documentação | Separar aprendizado, referência e auditoria | README operacional, REFERENCE completa e este registro |
 
+## Dashboard web (`wufw --dashboard`)
+
+O painel web é a única superfície gráfica do produto e recebeu os mesmos
+critérios da CLI. Duas regras governam o desenho: **nunca afirmar o que não se
+sabe** e **nunca deixar a ausência de dado parecer ausência de tráfego**.
+
+| Área | Critério de aceite | Implementação |
+|---|---|---|
+| Silêncio explicado | Painel vazio nunca é ambíguo | pontos cegos do servidor (logging off/low, log inacessível) viram faixa no topo; a dica do estado vazio deriva do estado real, nunca de texto fixo |
+| Dado obsoleto | Gráfico jamais mostra o que já não existe | todos os gráficos são limpos quando a janela esvazia ou a faixa histórica muda; nenhum retém a última série |
+| Falha de consulta | Erro de rede não se disfarça de vazio | cada painel tem estado de erro próprio, com a mensagem HTTP e botão de repetir |
+| Prioridade visual | Severidade decide a posição na tela | alerta ativo move o card de Alertas para o início da grade; a tabela tem teto de altura para não empurrar o resto |
+| Densidade | Nenhum bloco reserva espaço que não usa | gráficos e área de histórico só ocupam altura quando têm dados |
+| Legibilidade de gráfico | Rótulo longo não vira ruído | barras horizontais com rótulo no eixo Y e texto completo no tooltip |
+| Ação por linha | Drill-down descoberto sem instrução | botão "Detalhe" explícito em cada linha, além de duplo clique e Enter — duplo toque não funciona em touch |
+| Diálogos | Foco e leitura seguem o diálogo | drawer e modal movem o foco para dentro, prendem o Tab, restauram o foco ao fechar e marcam o fundo como `inert` |
+| Atalhos | Teclado não age no que está oculto | com diálogo aberto só Esc responde; o rodapé descreve os atalhos que existem de fato |
+| Contraste | Texto legível nos dois temas | todos os pares texto/fundo dos tokens em ≥ 4,5:1 (WCAG AA), medidos e versionados |
+| Tamanho de fonte | Respeitar a preferência do navegador | raiz em `100%` e componentes em `rem`; antes a raiz era 14px fixo |
+| Responsividade | Sem corte nem rolagem horizontal | verificado em 375px, 800px e 1440px; cards curtos não esticam até a altura da linha |
+| Somente leitura | O painel nunca muta o firewall | nenhum endpoint de escrita; o Consultor sugere comandos e o usuário aplica na CLI |
+| Consultor | Resposta útil sem IA configurada | expert system offline determinístico; a camada LLM é opcional e cai para o offline em qualquer falha |
+
 ## Fluxo recomendado ao usuário
 
 ```text
@@ -109,6 +132,14 @@ IDs candidatos/removidos. Nenhuma delas abre prompt quando `--json` está ativo.
   integral; a interface prefere “não classificado” a falsa certeza.
 - A coluna de expiração aparece em `status` somente quando existe regra
   temporária, preservando densidade visual para o caso comum.
+- O dashboard é somente leitura por decisão de projeto: toda mutação continua
+  na CLI, onde existem `--dry-run`, confirmação, snapshot e rollback. Um botão
+  de "aplicar" no navegador contornaria essas proteções.
+- O histórico grava uma amostra por minuto com o delta do período. Amostrar a
+  cada tick multiplicaria o volume em disco por trinta e faria a consulta de
+  30 dias percorrer mais de um milhão de linhas no laço único do servidor.
+- A aba "Apps" exige fonte ETW: o `pfirewall.log` não traz o executável. Ela
+  fica desabilitada, com o motivo no `title`, em vez de exibir lista vazia.
 
 ## Verificação contra regressões
 
@@ -117,7 +148,12 @@ sugestão de comando, estados inativos/vazios, JSON não interativo e resultados
 estruturados, timestamps multilíngues, ciclo de vida, revisão obsoleta, cleanup
 conservador, `log summary` (JSON e humano) e filtros ricos, sempre com
 `%ProgramData%` temporário. `self-test` valida a lógica pura, incluindo as
-agregações, detecções e a renderização do monitor. Testes que alteram
+agregações, detecções e a renderização do monitor. Do dashboard, cobre o
+contrato de linhas enviadas ao frontend, o recorte por faixa do histórico, a
+poda do dedup de notificações, as horas silenciosas e a leitura em cauda do
+log. A casca visual (foco em diálogos, limpeza de gráficos, estados de erro)
+é validada manualmente no navegador, nos temas claro e escuro e em 375px,
+800px e 1440px. Testes que alteram
 firewall, auditoria ou tarefas pertencem à VM de integração e não devem ser
 executados no Windows de uso local.
 

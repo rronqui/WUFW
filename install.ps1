@@ -105,6 +105,24 @@ if ($PSCmdlet.ShouldProcess($resolvedInstall, 'Instalar wufw')) {
         Copy-Item -LiteralPath $sourceUninstallScript -Destination (Join-Path $staging 'uninstall.ps1') -Force
         Copy-Item -LiteralPath $sourceUninstallCmd -Destination (Join-Path $staging 'uninstall.cmd') -Force
 
+        $sourceDashboard = Join-Path $sourceDir 'dashboard'
+        if (-not (Test-Path -LiteralPath $sourceDashboard)) {
+            throw "diretório 'dashboard' não encontrado ao lado de install.ps1."
+        }
+        $requiredVendor = @('echarts.min.js', 'alpine.min.js')
+        foreach ($v in $requiredVendor) {
+            if (-not (Test-Path -LiteralPath (Join-Path $sourceDashboard "public\vendor\$v"))) {
+                throw "arquivo vendor obrigatório ausente: dashboard\public\vendor\$v"
+            }
+        }
+        $requiredPublic = @('index.html', 'app.js', 'style.css')
+        foreach ($f in $requiredPublic) {
+            if (-not (Test-Path -LiteralPath (Join-Path $sourceDashboard "public\$f"))) {
+                throw "arquivo público obrigatório ausente: dashboard\public\$f"
+            }
+        }
+        Copy-Item -LiteralPath $sourceDashboard -Destination (Join-Path $staging 'dashboard') -Recurse -Force
+
         $testData = Join-Path $env:TEMP ('wufw-install-test-' + [guid]::NewGuid().ToString('N'))
         $oldProgramData = $env:ProgramData
         try {
@@ -126,11 +144,20 @@ if ($PSCmdlet.ShouldProcess($resolvedInstall, 'Instalar wufw')) {
             $old = Join-Path $resolvedInstall $name
             if (Test-Path -LiteralPath $old) { Copy-Item -LiteralPath $old -Destination (Join-Path $backup $name) -Force }
         }
+        $oldDashboard = Join-Path $resolvedInstall 'dashboard'
+        if (Test-Path -LiteralPath $oldDashboard) {
+            Copy-Item -LiteralPath $oldDashboard -Destination (Join-Path $backup 'dashboard') -Recurse -Force
+        }
         $committing = $true
         Move-Item -LiteralPath (Join-Path $staging 'wufw.ps1') -Destination (Join-Path $resolvedInstall 'wufw.ps1') -Force
         Move-Item -LiteralPath (Join-Path $staging 'wufw.cmd') -Destination (Join-Path $resolvedInstall 'wufw.cmd') -Force
         Move-Item -LiteralPath (Join-Path $staging 'uninstall.ps1') -Destination (Join-Path $resolvedInstall 'uninstall.ps1') -Force
         Move-Item -LiteralPath (Join-Path $staging 'uninstall.cmd') -Destination (Join-Path $resolvedInstall 'uninstall.cmd') -Force
+
+        if (Test-Path -LiteralPath (Join-Path $resolvedInstall 'dashboard')) {
+            Remove-Item -LiteralPath (Join-Path $resolvedInstall 'dashboard') -Recurse -Force
+        }
+        Move-Item -LiteralPath (Join-Path $staging 'dashboard') -Destination (Join-Path $resolvedInstall 'dashboard') -Force
 
         if (-not $NoPath -and -not (Test-PathEntry $machinePathBefore $resolvedInstall)) {
             $newPath = (($machinePathBefore.TrimEnd(';') + ';' + $resolvedInstall).Trim(';'))
@@ -153,6 +180,14 @@ if ($PSCmdlet.ShouldProcess($resolvedInstall, 'Instalar wufw')) {
                 if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
                 $saved = Join-Path $backup $name
                 if (Test-Path -LiteralPath $saved) { Copy-Item -LiteralPath $saved -Destination $target -Force }
+            }
+            $savedDashboard = Join-Path $backup 'dashboard'
+            if (Test-Path -LiteralPath $savedDashboard) {
+                $targetDashboard = Join-Path $resolvedInstall 'dashboard'
+                if (Test-Path -LiteralPath $targetDashboard) {
+                    Remove-Item -LiteralPath $targetDashboard -Recurse -Force
+                }
+                Copy-Item -LiteralPath $savedDashboard -Destination $targetDashboard -Recurse -Force
             }
         }
         throw

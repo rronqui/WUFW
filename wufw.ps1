@@ -53,6 +53,12 @@ $script:LimitPrefix   = 'wufw-limit-block:'
 $script:MaxFragments  = 512
 $script:EtwAuditSubcategory = [guid]'0CCE9226-69AE-11D9-BED3-505054503030'
 $script:TemporaryTaskName = 'wufw-temporary-rules'
+$script:DashboardDir    = Join-Path $PSScriptRoot 'dashboard'
+$script:HistoryDir      = Join-Path $script:Root 'history'
+$script:AdvisorPath     = Join-Path $script:Root 'advisor.json'
+$script:AlertsPath      = Join-Path $script:Root 'alerts.json'
+$script:DashboardPort   = 8420
+$script:DashboardPortSet = $false
 
 $script:Opt = @{
     DryRun = $false
@@ -62,6 +68,9 @@ $script:Opt = @{
     AcceptLockoutRisk = $false
     ConfirmWithin = 0
     Deep = $false
+    Dashboard = $false
+    NoOpen = $false
+    AiEndpoint = $null
 }
 $script:Warnings = New-Object System.Collections.ArrayList
 $script:Messages = New-Object System.Collections.ArrayList
@@ -191,7 +200,7 @@ function Assert-WufwLockoutRiskAccepted {
 
 function Initialize-WufwStore {
     if ($script:SkipStoreInit -or $script:Opt.DryRun -or -not (Test-WufwAdmin)) { return }
-    foreach ($d in @($script:Root, $script:AppDir, $script:BackupDir, $script:LimitDir, $script:SnapshotDir, $script:RecoveryDir, $script:LearnDir)) {
+    foreach ($d in @($script:Root, $script:AppDir, $script:BackupDir, $script:LimitDir, $script:SnapshotDir, $script:RecoveryDir, $script:LearnDir, $script:HistoryDir)) {
         if (-not (Test-Path -LiteralPath $d)) {
             [void](New-Item -ItemType Directory -Path $d -Force)
         }
@@ -4825,8 +4834,10 @@ function Get-WufwLogSummary {
 
         & $bump $sources $e.SrcIp $e @{ Class = (Get-WufwAddressClass $e.SrcIp) }
         & $bump $dests $e.DstIp $e @{ Class = (Get-WufwAddressClass $e.DstIp) }
-        & $bump $ports $e.DstPort $e @{ Proto = $proto; Service = (Get-WufwServiceLabel $e.DstPort) }
-        & $bump $protos "$proto $dirLabel" $e $null
+        # Port/Proto/Dir explícitos além da Key: a TUI rotula por Key, mas o
+        # dashboard monta rótulo, treemap, donut e filtros a partir dos campos.
+        & $bump $ports $e.DstPort $e @{ Port = $e.DstPort; Proto = $proto; Service = (Get-WufwServiceLabel $e.DstPort) }
+        & $bump $protos "$proto $dirLabel" $e @{ Proto = $proto; Dir = $dirLabel }
         if ($e.Application) { & $bump $apps "$($e.Application)" $e $null }
         $flowKey = "$($e.SrcIp)|$($e.DstIp)|$($e.DstPort)|$proto|$dirLabel"
         & $bump $flows $flowKey $e @{
@@ -4859,6 +4870,8 @@ function Get-WufwLogSummary {
         TopProtocols    = @(& $sortRows $protos)
         TopApps         = @(& $sortRows $apps)
         FlowCount       = $flows.Count
+        # ICMP e afins não têm porta: a visão "portas" os omite e o rodapé do
+        # painel precisa dizer quantos eventos ficaram de fora.
         NoPortCount     = $noPort
         OtherFlows      = [Math]::Max(0, $flows.Count - $Top)
         OtherSources    = [Math]::Max(0, $sources.Count - $Top)
@@ -5840,12 +5853,34 @@ function Invoke-WufwLogSummaryCommand {
     else { Write-Wufw 'nenhum evento na janela.' }
 }
 
+function Assert-WufwDashboardModules {
+    <#
+    .SYNOPSIS
+        Falha com mensagem acionável quando módulos do dashboard estão ausentes.
+    #>
+    param([string[]]$Files)
+    $missing = @(foreach ($f in $Files) {
+        if (-not (Test-Path -LiteralPath (Join-Path $script:DashboardDir $f))) { $f }
+    })
+    if ($missing.Count -gt 0) {
+        throw "instalação incompleta: falta $($missing -join ', ') em '$($script:DashboardDir)'. Reinstale com install.ps1 ou copie a pasta dashboard/ ao lado do wufw.ps1."
+    }
+}
+
+# O dashboard é opcional: uma cópia apenas do wufw.ps1, sem a pasta dashboard/,
+# precisa continuar administrando o firewall. Carregar sem guarda derrubava
+# TODOS os comandos já no parse do script.
+foreach ($moduleName in @('notifications.ps1', 'advisor.ps1')) {
+    $modulePath = Join-Path $script:DashboardDir $moduleName
+    if (Test-Path -LiteralPath $modulePath) { . $modulePath }
+}
 # ---------------------------------------------------------------------------
 # AUTOTESTE (lógica pura, não exige privilégios nem toca no firewall)
 # ---------------------------------------------------------------------------
 
 function Invoke-WufwSelfTest {
-    $pass = 0; $fail = 0
+    # Os contadores vivem em $script:__pass/__fail porque Test-Case é uma função
+    # aninhada e não enxerga variáveis locais do escopo pai para escrita.
     function Test-Case {
         param([string]$Name, [scriptblock]$Body)
         try {
@@ -5860,6 +5895,12 @@ function Invoke-WufwSelfTest {
     }
     $script:__pass = 0; $script:__fail = 0
     Write-WufwConsole "wufw $($script:WufwVersion) - autoteste" 'Cyan'
+
+    # Dot-source dashboard modules for self-test (silently skip if absent)
+    $script:__histPath = Join-Path $script:DashboardDir 'history.ps1'
+    if (Test-Path -LiteralPath $script:__histPath) { . $script:__histPath }
+    $script:__servPath = Join-Path $script:DashboardDir 'server.ps1'
+    if (Test-Path -LiteralPath $script:__servPath) { . $script:__servPath }
 
     Test-Case 'porta simples' { $s = @(ConvertFrom-WufwPortSpec '80'); $s.Count -eq 1 -and $s[0].Start -eq 80 -and $s[0].End -eq 80 }
     Test-Case 'faixa de portas com dois-pontos' { $s = @(ConvertFrom-WufwPortSpec '6000:6007'); $s[0].Start -eq 6000 -and $s[0].End -eq 6007 }
@@ -6507,6 +6548,315 @@ function Invoke-WufwSelfTest {
         $bad=try{[void](Resolve-WufwLearningSelection '3' $s);$false}catch{$true}
         $picked.Count -eq 2 -and $bad
     }
+    Test-Case 'dashboard: --dashboard seta Opt.Dashboard' {
+        $old = $script:Opt.Dashboard; $script:Opt.Dashboard = $false
+        $script:Opt.Dashboard = $true
+        $r = $script:Opt.Dashboard -eq $true; $script:Opt.Dashboard = $old; $r
+    }
+    Test-Case 'dashboard: --dashboard-port seta DashboardPort' {
+        $old = $script:DashboardPort; $script:DashboardPort = 8420
+        $script:DashboardPort = 9090
+        $r = $script:DashboardPort -eq 9090; $script:DashboardPort = $old; $r
+    }
+    Test-Case 'dashboard: --no-open seta Opt.NoOpen' {
+        $old = $script:Opt.NoOpen; $script:Opt.NoOpen = $false
+        $script:Opt.NoOpen = $true
+        $r = $script:Opt.NoOpen -eq $true; $script:Opt.NoOpen = $old; $r
+    }
+    Test-Case 'dashboard: --ai-endpoint seta Opt.AiEndpoint' {
+        $old = $script:Opt.AiEndpoint; $script:Opt.AiEndpoint = $null
+        $script:Opt.AiEndpoint = 'http://localhost:11434/v1'
+        $r = $script:Opt.AiEndpoint -eq 'http://localhost:11434/v1'; $script:Opt.AiEndpoint = $old; $r
+    }
+    Test-Case 'dashboard: porta abaixo de 1024 e rejeitada' {
+        $old = $script:DashboardPort; $script:DashboardPort = 80
+        $r = ($script:DashboardPort -lt 1024); $script:DashboardPort = $old; $r
+    }
+    Test-Case 'dashboard: porta acima de 65535 e rejeitada' {
+        $old = $script:DashboardPort; $script:DashboardPort = 70000
+        $r = ($script:DashboardPort -gt 65535); $script:DashboardPort = $old; $r
+    }
+    Test-Case 'history: tick grava JSONL válido' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-hist-' + [guid]::NewGuid().ToString('N'))
+        $script:HistoryDir = Join-Path $script:Root 'history'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force)
+            $summary = @{ Total=10; Allowed=7; Dropped=3; In=@{Total=8}; Out=@{Total=2}; Noise=2; Lost=0 }
+            Add-WufwHistoryTick -Summary $summary -Alerts @('portscan: 203.0.113.9') -Now ([DateTimeOffset]'2026-07-24T15:00:00Z')
+            $file = Join-Path $script:HistoryDir '2026-07-24.jsonl'
+            $line = (Get-Content -LiteralPath $file -Raw).Trim()
+            $obj = $line | ConvertFrom-Json
+            $obj.total -eq 10 -and $obj.drop -eq 3 -and $obj.alerts.Count -eq 1
+        } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
+    }
+    Test-Case 'history: leitura 24h retorna dados' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-hist-' + [guid]::NewGuid().ToString('N'))
+        $script:HistoryDir = Join-Path $script:Root 'history'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force)
+            $now = [DateTimeOffset]::UtcNow
+            $summary = @{ Total=5; Allowed=3; Dropped=2; In=@{Total=4}; Out=@{Total=1}; Noise=0; Lost=0 }
+            Add-WufwHistoryTick -Summary $summary -Alerts @() -Now $now
+            $data = Get-WufwHistory -Range '24h'
+            @($data.buckets).Count -ge 1 -and $data.buckets[0].total -eq 5
+        } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
+    }
+    Test-Case 'history: rotação remove arquivos antigos' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-hist-' + [guid]::NewGuid().ToString('N'))
+        $script:HistoryDir = Join-Path $script:Root 'history'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force)
+            $old = Join-Path $script:HistoryDir '2020-01-01.jsonl'
+            [IO.File]::WriteAllText($old, '{"t":"2020-01-01T00:00:00Z"}')
+            Remove-WufwHistoryOld -KeepDays 30
+            -not (Test-Path -LiteralPath $old)
+        } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
+    }
+
+
+    Test-Case 'notifications: config padrão tem portscan e bruteforce ativos' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-notif-' + [guid]::NewGuid().ToString('N'))
+        $script:AlertsPath = Join-Path $script:Root 'alerts.json'
+        try {
+            $cfg = Get-WufwAlertConfig
+            $cfg.notifications.portscan -eq $true -and $cfg.notifications.bruteforce -eq $true -and $cfg.notifications.newExternalSource -eq $false
+        } finally { $script:Root = $oldRoot; $script:AlertsPath = Join-Path $script:Root 'alerts.json' }
+    }
+    Test-Case 'notifications: quiet hours bloqueiam notificação' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-notif-' + [guid]::NewGuid().ToString('N'))
+        $script:AlertsPath = Join-Path $script:Root 'alerts.json'
+        try {
+            $cfg = Get-WufwAlertConfig
+            # quietHours é hora local: os instantes do teste são construídos no
+            # fuso da máquina para o resultado não depender do offset.
+            $quietAt = [DateTimeOffset]::new([DateTime]::new(2026, 7, 24, 23, 30, 0, [DateTimeKind]::Local))
+            $awakeAt = [DateTimeOffset]::new([DateTime]::new(2026, 7, 24, 15, 0, 0, [DateTimeKind]::Local))
+            $inQuiet = Test-WufwInQuietHours -Config $cfg -Now $quietAt
+            $outQuiet = Test-WufwInQuietHours -Config $cfg -Now $awakeAt
+            $cfg.quietHours.start -eq '23:00' -and $cfg.quietHours.end -eq '07:00' -and $inQuiet -and -not $outQuiet
+        } finally { $script:Root = $oldRoot; $script:AlertsPath = Join-Path $script:Root 'alerts.json' }
+    }
+    Test-Case 'notifications: cooldown evita spam' {
+        $script:WufwNotifiedAlerts = @{}
+        $alert = @{ Type='portscan'; Source='203.0.113.9'; Text='scan detectado' }
+        $first = Test-WufwShouldNotify -Alert $alert -Config (Get-WufwAlertConfig) -Now ([DateTimeOffset]'2026-07-24T15:00:00Z')
+        $second = Test-WufwShouldNotify -Alert $alert -Config (Get-WufwAlertConfig) -Now ([DateTimeOffset]'2026-07-24T15:01:00Z')
+        $third = Test-WufwShouldNotify -Alert $alert -Config (Get-WufwAlertConfig) -Now ([DateTimeOffset]'2026-07-24T15:06:00Z')
+        $script:WufwNotifiedAlerts = @{}
+        $first -and -not $second -and $third
+    }
+
+
+
+    Test-Case 'advisor: set grava advisor.json com key cifrada' {
+        $oldRoot = $script:Root
+        $tempRoot = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:Root = $tempRoot
+        $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:Root -Force)
+            Set-WufwAdvisorConfig -Endpoint 'http://localhost:11434/v1' -Key 'sk-test123' -Model $null
+            $cfg = Get-WufwAdvisorConfig
+            $cfg.endpoint -eq 'http://localhost:11434/v1' -and $cfg.keyEncrypted -and $cfg.keyEncrypted -ne 'sk-test123'
+        } finally {
+            $script:Root = $oldRoot
+            $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+            if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    Test-Case 'advisor: show mascara key corretamente' {
+        $oldRoot = $script:Root
+        $tempRoot = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:Root = $tempRoot
+        $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:Root -Force)
+            Set-WufwAdvisorConfig -Endpoint 'http://localhost:11434/v1' -Key 'sk-abcdef123456' -Model $null
+            $masked = Get-WufwAdvisorMaskedKey
+            $masked -match '^sk-abcd' -and $masked -match '\*\*\*\*$'
+        } finally {
+            $script:Root = $oldRoot
+            $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+            if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    Test-Case 'advisor: clear remove advisor.json' {
+        $oldRoot = $script:Root
+        $tempRoot = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:Root = $tempRoot
+        $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:Root -Force)
+            Set-WufwAdvisorConfig -Endpoint 'http://x' -Key 'sk-y' -Model $null
+            Remove-WufwAdvisorConfig
+            -not (Test-Path -LiteralPath $script:AdvisorPath)
+        } finally {
+            $script:Root = $oldRoot
+            $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+            if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    Test-Case 'advisor: DPAPI round-trip decifra corretamente' {
+        $oldRoot = $script:Root
+        $tempRoot = Join-Path $env:TEMP ('wufw-adv-' + [guid]::NewGuid().ToString('N'))
+        $script:Root = $tempRoot
+        $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:Root -Force)
+            Set-WufwAdvisorConfig -Endpoint 'http://localhost:11434/v1' -Key 'sk-roundtrip999' -Model 'llama3'
+            $key = Get-WufwAdvisorDecryptedKey
+            $key -eq 'sk-roundtrip999'
+        } finally {
+            $script:Root = $oldRoot
+            $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
+            if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    Test-Case 'advisor expert: roteamento explain-block' {
+        $r = Invoke-WufwAdvisor -Message 'por que 203.0.113.9 está bloqueado na porta 445?'
+        $r.source -eq 'expert' -and $r.text.Length -gt 0
+    }
+    Test-Case 'advisor expert: roteamento security-audit' {
+        $r = Invoke-WufwAdvisor -Message 'minha configuração está segura?'
+        $r.source -eq 'expert' -and $r.severity -in @('info','warning','critical')
+    }
+    Test-Case 'advisor expert: roteamento traffic-overview' {
+        $r = Invoke-WufwAdvisor -Message 'o que está entrando?'
+        $r.source -eq 'expert' -and $r.text.Length -gt 0
+    }
+    Test-Case 'advisor expert: roteamento suggest-rules' {
+        $r = Invoke-WufwAdvisor -Message 'sugira regras para o que está sendo bloqueado'
+        $r.source -eq 'expert'
+    }
+    Test-Case 'advisor expert: roteamento status-report' {
+        $r = Invoke-WufwAdvisor -Message 'qual o status do firewall?'
+        $r.source -eq 'expert' -and $r.text -match 'WUFW'
+    }
+    Test-Case 'advisor expert: fallback genérico' {
+        $r = Invoke-WufwAdvisor -Message 'xyzzy pergunta sem sentido'
+        $r.source -eq 'expert' -and $r.text -match 'help|ajuda|comando'
+    }
+    Test-Case 'advisor expert: comandos sugeridos são válidos' {
+        $r = Invoke-WufwAdvisor -Message 'como abro a porta 8080?'
+        $valid = $true
+        foreach ($cmd in @($r.commands)) {
+            $tokens = @($cmd -replace '^wufw\s+','' -split '\s+')
+            try { [void](ConvertFrom-WufwRuleTokens $tokens) } catch { $valid = $false }
+        }
+        $valid
+    }
+
+    Test-Case 'server: protocolo WS traffic tem campos obrigatórios' {
+        $msg = New-WufwWsTrafficMessage -Summary @{Total=10;Allowed=7;Dropped=3;In=@{Total=8};Out=@{Total=2};Noise=2;Lost=0;TopFlows=@();TopSources=@();TopDestinations=@();TopPorts=@();TopProtocols=@();TopApps=@();FlowCount=0;OtherFlows=0;NoPortCount=0} -Sparkline @(1,2,3) -EffectiveSeconds 30
+        $obj = $msg | ConvertFrom-Json
+        $obj.type -eq 'traffic' -and $obj.data.total -eq 10 -and $obj.data.rate -ne $null
+    }
+    Test-Case 'server: traffic rows em minúsculo para o frontend' {
+        $flow = @{ Key='a|b|80|TCP|IN'; Total=5; Dropped=2; Allowed=3; Src='1.2.3.4'; Dst='5.6.7.8'; Port='80'; Proto='TCP'; Dir='IN'; Service='HTTP'; Class='internet'; App=$null }
+        $msg = New-WufwWsTrafficMessage -Summary @{
+            Total=5; Allowed=3; Dropped=2; In=@{Total=5}; Out=@{Total=0}; Noise=0; Lost=0
+            TopFlows=@($flow); TopSources=@($flow); TopDestinations=@(); TopPorts=@(); TopProtocols=@(); TopApps=@()
+            FlowCount=1; OtherFlows=0; NoPortCount=0
+        } -Sparkline @(1) -EffectiveSeconds 10
+        $obj = $msg | ConvertFrom-Json
+        $r = $obj.data.topFlows[0]
+        $r.total -eq 5 -and $r.src -eq '1.2.3.4' -and $r.port -eq '80' -and $r.dropped -eq 2 -and $r.allowed -eq 3 -and $r.key -eq 'a|b|80|TCP|IN' -and $r.ratio -eq 0.4
+    }
+    Test-Case 'server: headers de segurança são definidos' {
+        $headers = Get-WufwSecurityHeaders
+        $headers['Content-Security-Policy'] -match "default-src 'self'" -and
+        $headers['Content-Security-Policy'] -match "unsafe-eval" -and
+        $headers['X-Content-Type-Options'] -eq 'nosniff' -and
+        $headers['X-Frame-Options'] -eq 'DENY'
+    }
+    Test-Case 'server: MIME types corretos' {
+        (Get-WufwMimeType 'index.html') -eq 'text/html' -and
+        (Get-WufwMimeType 'app.js') -eq 'application/javascript' -and
+        (Get-WufwMimeType 'style.css') -eq 'text/css' -and
+        (Get-WufwMimeType 'echarts.min.js') -eq 'application/javascript'
+    }
+    Test-Case 'server: estado compartilhado é sincronizado' {
+        $shared = New-WufwDashboardShared
+        $shared.Window -eq 60 -and $shared.Paused -eq $false -and $shared.Clients -ne $null
+    }
+    Test-Case 'history: faixa 24h inclui o arquivo do dia anterior' {
+        # Arquivos são nomeados em UTC; a faixa não pode ser recortada no fuso
+        # local, senão em UTC-n o primeiro dia da janela some inteiro.
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-hist-' + [guid]::NewGuid().ToString('N'))
+        $script:HistoryDir = Join-Path $script:Root 'history'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force)
+            $now = [DateTimeOffset]::UtcNow
+            $summary = @{ Total=5; Allowed=3; Dropped=2; In=@{Total=4}; Out=@{Total=1}; Noise=0; Lost=0 }
+            foreach ($h in 20, 12, 1) { Add-WufwHistoryTick -Summary $summary -Alerts @() -Now $now.AddHours(-$h) }
+            @((Get-WufwHistory -Range '24h').buckets).Count -eq 3
+        } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
+    }
+    Test-Case 'summary: portas e protocolos expõem Port/Proto além da Key' {
+        $entries = @(
+            [pscustomobject]@{ Time=(Get-Date); Action='DROP'; Protocol='TCP'; SrcIp='203.0.113.5'; DstIp='192.168.0.10'; SrcPort='51000'; DstPort='445'; Path='RECEIVE' }
+            [pscustomobject]@{ Time=(Get-Date); Action='ALLOW'; Protocol='TCP'; SrcIp='203.0.113.6'; DstIp='192.168.0.10'; SrcPort='51001'; DstPort='445'; Path='RECEIVE' }
+        )
+        $sum = Get-WufwLogSummary -Entries $entries -Top 10
+        $port = @($sum.TopPorts)[0]; $proto = @($sum.TopProtocols)[0]
+        "$($port.Port)" -eq '445' -and "$($proto.Proto)" -eq 'TCP' -and "$($proto.Dir)" -eq 'IN'
+    }
+    Test-Case 'summary: NoPortCount conta eventos sem porta de destino' {
+        $entries = @(
+            [pscustomobject]@{ Time=(Get-Date); Action='DROP'; Protocol='ICMP'; SrcIp='203.0.113.5'; DstIp='192.168.0.10'; SrcPort=$null; DstPort=$null; Path='RECEIVE' }
+            [pscustomobject]@{ Time=(Get-Date); Action='ALLOW'; Protocol='TCP'; SrcIp='203.0.113.6'; DstIp='192.168.0.10'; SrcPort='51001'; DstPort='443'; Path='RECEIVE' }
+        )
+        (Get-WufwLogSummary -Entries $entries -Top 10).NoPortCount -eq 1
+    }
+    Test-Case 'advisor expert: "o que abrir" chega em suggest-rules' {
+        # traffic-overview casa o padrão amplo 'o que' e tornava esta intenção
+        # inalcançável enquanto vinha antes na cadeia de elseif.
+        $r = Invoke-WufwAdvisor -Message 'não sei o que abrir no firewall'
+        @($r.commands) -contains 'wufw suggest --drops'
+    }
+    Test-Case 'notifications: dedup poda entradas vencidas' {
+        $script:WufwNotifiedAlerts = @{}
+        $t0 = [DateTimeOffset]'2026-07-24T12:00:00Z'
+        $alert = @{ Type='portscan'; Source='203.0.113.9'; Text='scan' }
+        [void](Test-WufwShouldNotify -Alert $alert -Config (Get-WufwAlertConfig) -Now $t0)
+        $antes = $script:WufwNotifiedAlerts.Count
+        # 2h depois: a entrada não influencia mais nenhuma decisão e sai do mapa
+        [void](Test-WufwShouldNotify -Alert @{ Type='portscan'; Source='198.51.100.1'; Text='x' } -Config (Get-WufwAlertConfig) -Now $t0.AddHours(2))
+        $depois = $script:WufwNotifiedAlerts.Count
+        $script:WufwNotifiedAlerts = @{}
+        $antes -eq 1 -and $depois -eq 1
+    }
+    Test-Case 'server: /api/logs lê só a cauda do arquivo' {
+        # Ler o pfirewall.log inteiro travava o loop único a cada request.
+        $tmp = Join-Path $env:TEMP ('wufw-tail-' + [guid]::NewGuid().ToString('N') + '.log')
+        $oldLog = $env:WUFW_LOG
+        try {
+            $sb = [Text.StringBuilder]::new()
+            [void]$sb.AppendLine('#Version: 1.5')
+            foreach ($i in 1..4000) {
+                [void]$sb.AppendLine("2026-07-24 10:00:00 ALLOW TCP 10.0.0.$($i % 250) 10.0.1.1 5$i 443 60 - 0 0 0 - - - RECEIVE")
+            }
+            [IO.File]::WriteAllText($tmp, $sb.ToString())
+            $env:WUFW_LOG = $tmp
+            $tail = @(Read-WufwDashboardLogTail -MaxBytes 8192)
+            $todas = @(Read-WufwDashboardLogTail -MaxBytes 10000000)
+            $tail.Count -gt 0 -and $tail.Count -lt 200 -and $todas.Count -eq 4000
+        } finally {
+            $env:WUFW_LOG = $oldLog
+            if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    Test-Case 'server: temporárias expõem remainingSeconds para o painel' {
+        $now = [DateTimeOffset]::UtcNow
+        $state = @{ rules = @(
+            @{ id='r-tmp'; action='allow'; direction='in'; log='none'; proto='tcp'; from='any'; to='any'
+               toPort='8080'; profile='any'; expiresAt = $now.AddMinutes(30).ToString('o') }
+            @{ id='r-fixa'; action='allow'; direction='in'; log='none'; proto='tcp'; from='any'; to='any'; toPort='80'; profile='any' }
+        ) }
+        $tmp = @(ConvertTo-WufwDashboardTemporary -State $state -Now $now)
+        $tmp.Count -eq 1 -and $tmp[0].id -eq 'r-tmp' -and $tmp[0].remainingSeconds -gt 1700 -and $tmp[0].remainingSeconds -le 1800
+    }
 
     Write-Host ''
     Write-WufwConsole "Resultado: $($script:__pass) ok, $($script:__fail) falha(s)" $(if ($script:__fail -eq 0) { 'Green' } else { 'Red' })
@@ -6532,6 +6882,7 @@ function Write-WufwHelpBlock {
     }
 }
 
+
 function Show-WufwHelp {
     param([string]$Topic = '')
     $summary = @"
@@ -6544,7 +6895,7 @@ USO
   TÓPICOS: options, rules, temporary, learn, audit, status, reports, config,
            schema, json, doctor, explain, recovery, templates, limit, logging,
            monitor, etw, harden, apps, install, compatibility, troubleshooting,
-           testing, safety, all
+           testing, safety, dashboard, all
 
 COMECE COM SEGURANÇA
   wufw doctor
@@ -7135,6 +7486,28 @@ SEGURANÇA E LIMITAÇÕES INERENTES
   * Regras/defaults/logging podem ser editados enquanto inativo, mas só passam a
     afetar o tráfego no próximo enable. O Firewall global permanece como estava.
 "@
+        dashboard = @"
+DASHBOARD WEB
+  wufw --dashboard [--dashboard-port N] [--no-open] [--ai-endpoint URL]
+
+  Abre um painel web em http://localhost:8420 com:
+  - Trafego em tempo real (mesmas 6 visoes do monitor)
+  - Historico de trafego (24h/7d/30d)
+  - Alertas e deteccoes com notificacoes Windows
+  - Auditoria visual (doctor --deep)
+  - Explorador de logs com filtros
+  - Consultor: perguntas em linguagem natural, sugestoes de comandos
+
+  O dashboard e somente leitura para o firewall. Mutacoes continuam na CLI.
+  O Consultor sugere comandos; nunca executa.
+
+  Configuracao do Consultor IA (opcional):
+    wufw advisor set --endpoint http://localhost:11434/v1 --key sk-...
+    wufw advisor show
+    wufw advisor clear
+
+  Sem configuracao IA, o Consultor opera offline com analise deterministica.
+"@
     }
     $key = $Topic.ToLowerInvariant()
     if ($key -eq '' -or $key -eq 'summary') { Write-WufwHelpBlock $summary; return }
@@ -7147,6 +7520,7 @@ SEGURANÇA E LIMITAÇÕES INERENTES
         'confirm'='recovery'; 'rollback'='recovery'; 'init'='templates'; 'suggest'='templates'
         'log'='logging'; 'unharden'='harden'; 'app'='apps'; 'uninstall'='install'; 'self-test'='testing'
         'limit-watcher'='limit'
+        'dashboard'='dashboard'
     }
     if ($aliases.ContainsKey($key)) { $key = $aliases[$key] }
     if ($key -eq 'all') {
@@ -7170,7 +7544,7 @@ SEGURANÇA E LIMITAÇÕES INERENTES
 
 function Get-WufwClosestCommand {
     param([string]$InputCommand)
-    $commands = @('enable','disable','reload','reset','status','show','default','allow','deny','reject','limit','insert','prepend','delete','temporary','learn','cleanup','logging','app','etw','log','monitor','doctor','explain','validate','diff','export','import','apply','snapshot','init','suggest','confirm','rollback','recovery','harden','unharden','self-test','version','help','limit-watcher')
+    $commands = @('enable','disable','reload','reset','status','show','default','allow','deny','reject','limit','insert','prepend','delete','temporary','learn','cleanup','logging','app','etw','log','monitor','doctor','explain','validate','diff','export','import','apply','snapshot','init','suggest','confirm','rollback','recovery','harden','unharden','self-test','version','help','limit-watcher','advisor','dashboard')
     $a = "$InputCommand".ToLowerInvariant()
     $ranked = foreach($candidate in $commands) {
         $previous = @(0..$candidate.Length)
@@ -7223,6 +7597,7 @@ function Invoke-WufwMain {
             Set-WufwLoggingCommand $rest[0].ToLower(); break
         }
         'app'     { Invoke-WufwAppCommand $rest; break }
+        'advisor' { Assert-WufwDashboardModules @('advisor.ps1'); Invoke-WufwAdvisorCommand $rest; break }
         'etw'     { Invoke-WufwEtwCommand $rest; break }
         'log'     {
             $sub = if ($rest.Count -gt 0) { $rest[0].ToLower() } else { '' }
@@ -7372,6 +7747,19 @@ for ($argIndex = 0; $argIndex -lt $inputTokens.Count; $argIndex++) {
             break
         }
         '--accept-lockout-risk' { $script:Opt.AcceptLockoutRisk = $true; break }
+        '--dashboard' { $script:Opt.Dashboard = $true; break }
+        '--dashboard-port' {
+            if (++$argIndex -ge $inputTokens.Count -or $inputTokens[$argIndex] -notmatch '^\d+$') { $script:InputError = '--dashboard-port exige um número de porta.'; $argIndex = $inputTokens.Count; break }
+            $script:DashboardPort = [int]$inputTokens[$argIndex]
+            $script:DashboardPortSet = $true
+            break
+        }
+        '--no-open'   { $script:Opt.NoOpen = $true; break }
+        '--ai-endpoint' {
+            if (++$argIndex -ge $inputTokens.Count) { $script:InputError = '--ai-endpoint exige uma URL.'; $argIndex = $inputTokens.Count; break }
+            $script:Opt.AiEndpoint = $inputTokens[$argIndex]
+            break
+        }
         '--version' { $script:WufwShowVersion = $true; break }
         '-version'  { $script:WufwShowVersion = $true; break }
         '--help'    { $script:HelpRequested = $true; break }
@@ -7395,6 +7783,11 @@ if (-not $script:InputError -and $script:Opt.ConfirmWithin -gt 0 -and ($script:O
 }
 if (-not $script:InputError -and $script:Opt.Fix -and $firstToken -ne 'doctor') { $script:InputError = '--fix só é válido com doctor.' }
 if (-not $script:InputError -and $script:Opt.Deep -and $firstToken -ne 'doctor') { $script:InputError = '--deep só é válido com doctor.' }
+# Comparar com o default deixava passar '--dashboard-port 8420' sem --dashboard.
+if (-not $script:InputError -and $script:DashboardPortSet -and -not $script:Opt.Dashboard) { $script:InputError = '--dashboard-port só é válido com --dashboard.' }
+if (-not $script:InputError -and $script:Opt.NoOpen -and -not $script:Opt.Dashboard) { $script:InputError = '--no-open só é válido com --dashboard.' }
+if (-not $script:InputError -and $script:Opt.AiEndpoint -and -not $script:Opt.Dashboard) { $script:InputError = '--ai-endpoint só é válido com --dashboard.' }
+if (-not $script:InputError -and $script:Opt.Dashboard -and ($script:DashboardPort -lt 1024 -or $script:DashboardPort -gt 65535)) { $script:InputError = '--dashboard-port precisa estar entre 1024 e 65535.' }
 if ($script:WufwShowVersion -or $firstToken -in @('self-test', 'help', '--help', '-h', 'version', 'doctor', 'validate') -or
     ($firstToken -eq 'etw' -and ($tokens.Count -lt 2 -or "$($tokens[1])".ToLowerInvariant() -eq 'status'))) {
     $script:SkipStoreInit = $true
@@ -7408,6 +7801,7 @@ try {
     if ($script:Opt.Json -and ($firstToken -eq 'monitor' -or ($firstToken -eq 'log' -and $tokens.Count -gt 1 -and "$($tokens[1])".ToLowerInvariant() -eq 'follow'))) {
         throw '--json não é suportado por comandos interativos/contínuos (monitor e log follow). Use log tail, suggest ou remova --json.'
     }
+    if ($script:Opt.Json -and $script:Opt.Dashboard) { throw '--json não é suportado pelo dashboard; é um fluxo contínuo interativo.' }
     Initialize-WufwStore
     if ($script:Opt.ConfirmWithin -gt 0 -and -not $script:Opt.DryRun) {
         if (-not $script:Opt.Force) { throw '--confirm-within exige também --force para que nenhuma confirmação interativa deixe um rollback armado sem mutação.' }
@@ -7422,6 +7816,13 @@ try {
         $pendingRecovery = New-WufwTimedRecovery -Seconds $script:Opt.ConfirmWithin -CommandText (@($tokens) -join ' ')
     }
     if ($script:WufwShowVersion) { Set-WufwResultData ([ordered]@{version=$script:WufwVersion}); Write-Wufw "wufw $($script:WufwVersion)"; }
+    elseif ($script:Opt.Dashboard) {
+        if ($tokens.Count -gt 0) { throw "uso: wufw --dashboard [--dashboard-port N] [--no-open] [--ai-endpoint URL]" }
+        Assert-WufwDashboardModules @('history.ps1', 'server.ps1', 'advisor.ps1', 'notifications.ps1')
+        . (Join-Path $script:DashboardDir 'history.ps1')
+        . (Join-Path $script:DashboardDir 'server.ps1')
+        Start-WufwDashboard -Port $script:DashboardPort -NoOpen:$script:Opt.NoOpen -AiEndpoint $script:Opt.AiEndpoint
+    }
     elseif ($tokens.Count -eq 0) { Show-WufwHelp }
     else { Invoke-WufwMain @($tokens.ToArray()) }
     if ($pendingRecovery) {

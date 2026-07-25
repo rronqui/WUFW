@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 [CmdletBinding()]
 param()
 
@@ -530,6 +530,53 @@ try {
         $ux -match 'Resultado da auditoria' -and $ux -match 'Acessibilidade' -and
         $ux -match 'Não interatividade' -and $ux -match 'Limites deliberados' -and
         $ux -match 'Verificação contra regressões'
+    }
+    Test-Check 'wufw --dashboard --json retorna erro envelope' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --dashboard 2>&1 | Out-String
+        $LASTEXITCODE -eq 1 -and $out -match 'não é suportado'
+    }
+    Test-Check 'wufw --dashboard-port 9090 sem --dashboard retorna erro' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dashboard-port 9090 2>&1 | Out-String
+        $LASTEXITCODE -eq 2 -and $out -match 'só é válido com --dashboard'
+    }
+    Test-Check 'wufw --no-open sem --dashboard retorna erro' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --no-open 2>&1 | Out-String
+        $LASTEXITCODE -eq 2 -and $out -match 'só é válido com --dashboard'
+    }
+    Test-Check 'wufw --ai-endpoint http://x sem --dashboard retorna erro' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --ai-endpoint http://x 2>&1 | Out-String
+        $LASTEXITCODE -eq 2 -and $out -match 'só é válido com --dashboard'
+    }
+    Test-Check 'wufw --dashboard --dashboard-port 80 retorna erro' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dashboard --dashboard-port 80 2>&1 | Out-String
+        $LASTEXITCODE -eq 2 -and $out -match '1024'
+    }
+    Test-Check 'wufw help dashboard mostra documentação' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help dashboard 2>&1 | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match 'DASHBOARD WEB' -and $out -match 'advisor'
+    }
+    Test-Check 'wufw advisor show sem config mostra não configurado' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main advisor show 2>&1 | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match 'não configurado'
+    }
+    Test-Check 'wufw --dashboard-port 8420 sem --dashboard retorna erro' {
+        # A validação comparava com o default e deixava passar justamente 8420.
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dashboard-port 8420 2>&1 | Out-String
+        $LASTEXITCODE -eq 2 -and $out -match 'só é válido com --dashboard'
+    }
+    Test-Check 'wufw funciona sem a pasta dashboard/' {
+        # Sem guarda, o dot-source de notifications.ps1/advisor.ps1 derrubava
+        # TODO comando já no carregamento do script.
+        $solo = Join-Path $env:TEMP ('wufw-solo-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $solo -Force)
+        try {
+            Copy-Item -LiteralPath $main -Destination (Join-Path $solo 'wufw.ps1') -Force
+            $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $solo 'wufw.ps1') --version 2>&1 | Out-String
+            $okVersao = ($LASTEXITCODE -eq 0 -and $out -match '^wufw\s+\d+\.\d+\.\d+')
+            $outAdv = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $solo 'wufw.ps1') advisor show 2>&1 | Out-String
+            $okAviso = ($LASTEXITCODE -ne 0 -and $outAdv -match 'instalação incompleta')
+            $okVersao -and $okAviso
+        } finally { Remove-Item -LiteralPath $solo -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 finally {

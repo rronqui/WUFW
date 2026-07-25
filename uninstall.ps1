@@ -59,6 +59,29 @@ if (-not $Force) {
     }
 }
 
+ # Avisa se algum dashboard (porta padrão ou comum) parece ativo.
+$dashboardPorts = @(8420, 8421, 8422, 18420, 18421, 18779)
+$busyPorts = @()
+foreach ($dashboardPort in $dashboardPorts) {
+    try {
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $dashboardPort)
+        $listener.Start()
+        $listener.Stop()
+    } catch {
+        $busyPorts += $dashboardPort
+    }
+}
+if ($busyPorts.Count -gt 0) {
+    Write-SetupMessage ("AVISO: porta(s) {0} em uso. O dashboard pode estar ativo." -f ($busyPorts -join ', ')) 'Yellow'
+    if (-not $Force) {
+        $answer2 = Read-Host 'Feche o dashboard e tente novamente, ou use -Force para continuar. Continuar? (s/N)'
+        if ($answer2 -notmatch '^[sSyY]$') {
+            Write-SetupMessage 'Desinstalacao cancelada.' 'Yellow'
+            exit 2
+        }
+    }
+}
+
 if ($KeepFirewallRules -and $PurgeState) {
     throw '-KeepFirewallRules não pode ser combinado com -PurgeState: as regras ficariam sem estado nem baseline de recuperação.'
 }
@@ -167,6 +190,7 @@ if ($PSCmdlet.ShouldProcess('wufw', 'Desinstalar')) {
     if ($PurgeState -and (Test-Path -LiteralPath $stateRoot)) {
         $expected = [IO.Path]::GetFullPath((Join-Path $env:ProgramData 'wufw'))
         if ($stateRoot -ne $expected -or $stateRoot -eq [IO.Path]::GetPathRoot($stateRoot)) { throw 'caminho de estado recusado por segurança.' }
+        # history/, advisor.json e alerts.json saem com a árvore inteira.
         Remove-Item -LiteralPath $stateRoot -Recurse -Force
     }
 
