@@ -384,7 +384,10 @@ function Invoke-WufwWsHandleMessage {
                             }
                             $match = Find-WufwMatchingDeclaredRule -Entry $entry -State $state
                             if ($match) {
-                                $detail.data.matched = $match
+                                $detail.data.matched = [ordered]@{
+                                    number = [int]$match.Number
+                                    text   = "$($match.Text)"
+                                }
                                 $detail.data.ruleText = "$($match.Text)"
                             }
                             $suggest = $null
@@ -394,11 +397,19 @@ function Invoke-WufwWsHandleMessage {
                                     Proto = $row.proto; Dir = $(if ($path -eq 'SEND') { 'OUT' } else { 'IN' })
                                 })
                             }
-                            if ($suggest) { $detail.data.suggested = $suggest }
+                            if ($suggest) { $detail.data.suggestedRule = $suggest }
                         }
                         if (Get-Command -Name 'Get-WufwListeningProcess' -ErrorAction SilentlyContinue) {
                             $lp = Get-WufwListeningProcess -Port "$($row.port)" -Proto "$($row.proto)"
-                            if ($lp) { $detail.data.listening = $lp }
+                            if ($lp) {
+                                # Frontend espera string legível no drawer
+                                if ($lp -is [string]) { $detail.data.listening = $lp }
+                                else {
+                                    $name = "$($lp.ProcessName)"; if (-not $name) { $name = "$($lp.Name)" }
+                                    $pid  = "$($lp.Id)"; if (-not $pid) { $pid = "$($lp.ProcessId)" }
+                                    $detail.data.listening = if ($name -or $pid) { "$name (PID $pid)" } else { "$lp" }
+                                }
+                            }
                         }
                     }
                 } catch { }
@@ -1081,12 +1092,30 @@ function Invoke-WufwDashboardTick {
         Send-WufwWsBroadcast -Shared $Shared -Message ($stateMsg | ConvertTo-Json -Depth 8 -Compress)
     }
 
-    # Broadcast alerts
+    # Broadcast alerts (shape minúsculo para o frontend)
     foreach ($alert in $alerts) {
+        $kind = "$($alert.Type)"
+        if (-not $kind) { $kind = "$($alert.type)" }
+        $sev = switch ($kind.ToLowerInvariant()) {
+            'portscan'   { 'critical' }
+            'bruteforce' { 'warning' }
+            'newsource'  { 'info' }
+            default      { 'warning' }
+        }
+        $shapedAlert = [ordered]@{
+            id       = "$kind|$($alert.Source)|$($alert.Text)"
+            kind     = $kind.ToLowerInvariant()
+            type     = $kind.ToLowerInvariant()
+            source   = if ($alert.Source) { "$($alert.Source)" } else { "$($alert.source)" }
+            text     = if ($alert.Text) { "$($alert.Text)" } else { "$($alert.text)" }
+            evidence = if ($null -ne $alert.Evidence) { $alert.Evidence } else { $alert.evidence }
+            severity = $sev
+            ttlSeconds = 120
+        }
         $alertMsg = [ordered]@{
             type = 'alert'
             ts   = ($now.ToString('o'))
-            data = $alert
+            data = $shapedAlert
         }
         Send-WufwWsBroadcast -Shared $Shared -Message ($alertMsg | ConvertTo-Json -Depth 6 -Compress)
     }

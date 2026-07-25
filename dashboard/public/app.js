@@ -262,24 +262,45 @@ function wsDispatch(msg) {
 
     case 'alert':
       if (msg.data) {
-        const keyOf = (a) => a.id || [a.Type || a.type || '', a.Source || a.source || '', a.Text || a.text || ''].join('|');
-        const key = keyOf(msg.data);
+        const d = msg.data;
+        const normalized = {
+          id: d.id || [d.type || d.Type || d.kind || '', d.source || d.Source || '', d.text || d.Text || ''].join('|'),
+          kind: (d.kind || d.type || d.Type || 'warning').toString().toLowerCase(),
+          type: (d.type || d.Type || d.kind || '').toString().toLowerCase(),
+          source: d.source || d.Source || '',
+          text: d.text || d.Text || '',
+          evidence: d.evidence ?? d.Evidence ?? null,
+          severity: d.severity || d.Severity || 'warning',
+          ttlSeconds: d.ttlSeconds ?? d.ttl ?? 120,
+          receivedAt: Date.now()
+        };
+        const keyOf = (a) => a.id || [a.kind || '', a.source || '', a.text || ''].join('|');
+        const key = keyOf(normalized);
         const existing = t.alerts.find(a => keyOf(a) === key);
-        if (!existing) t.alerts.push(msg.data);
-        else Object.assign(existing, msg.data);
-        // Remove expired
-        t.alerts = t.alerts.filter(a => !a.ttlSeconds || a.ttlSeconds > 0);
+        if (!existing) t.alerts.unshift(normalized);
+        else Object.assign(existing, normalized);
+        // Cap + expire
+        const now = Date.now();
+        t.alerts = t.alerts
+          .filter(a => !a.ttlSeconds || !a.receivedAt || (now - a.receivedAt) < a.ttlSeconds * 1000)
+          .slice(0, 50);
       }
       break;
 
     case 'state':
       if (msg.data) {
-        s.active = !!msg.data.active;
+        s.active = !!(msg.data.active ?? msg.data.enabled);
         s.defaults = msg.data.defaults || {};
         s.logging = msg.data.logging || '';
         s.drift = msg.data.drift;
         s.generation = msg.data.generation || 0;
         s.temporary = msg.data.temporary || [];
+        if (typeof msg.data.elevated === 'boolean') {
+          Alpine.store('ws').elevated = msg.data.elevated;
+        }
+        if (typeof msg.data.logAccessible === 'boolean') {
+          t.logAccessible = msg.data.logAccessible;
+        }
       }
       break;
 
@@ -293,6 +314,18 @@ function wsDispatch(msg) {
 
     case 'elevation':
       Alpine.store('ws').elevated = !!(msg.data && msg.data.elevated);
+      break;
+
+    case 'events-lost':
+      // Log inacessível / eventos perdidos — espelha no banner de blindspots
+      {
+        const m = (msg.data && (msg.data.message || msg.data.text)) || 'eventos de log perdidos ou inacessíveis';
+        const lost = msg.data && msg.data.lost != null ? msg.data.lost : null;
+        t.lost = lost != null ? lost : t.lost;
+        const line = lost != null ? `${m} (lost=${lost})` : m;
+        if (!Array.isArray(t.blindSpots)) t.blindSpots = [];
+        if (!t.blindSpots.includes(line)) t.blindSpots = [line, ...t.blindSpots].slice(0, 10);
+      }
       break;
 
     case 'detail-response':
@@ -314,6 +347,7 @@ function wsDispatch(msg) {
       break;
 
     case 'pong':
+    case 'subscribed':
       break;
   }
 }
