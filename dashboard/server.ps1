@@ -617,21 +617,45 @@ function Invoke-WufwDashboardRoute {
         }
 
         if ($path.StartsWith('/public/')) {
-            $relPath = $path.Substring('/public/'.Length)
-            $relPath = $relPath -replace '\.\./', '' -replace '\.\.\\', ''
-            $filePath = Join-Path $PublicDir $relPath
-            if (Test-Path -LiteralPath $filePath -PathType Leaf) {
-                $response.ContentType = "$(Get-WufwMimeType $filePath); charset=utf-8"
-                $bytes = [IO.File]::ReadAllBytes($filePath)
-                $response.ContentLength64 = $bytes.Length
-                $response.OutputStream.Write($bytes, 0, $bytes.Length)
-            }
-            else {
+            # Canonicaliza e exige que o arquivo fique DENTRO de PublicDir.
+            # Nunca confiar em strip de "../" — ....// colapsa de volta para ../.
+            $relPath = [uri]::UnescapeDataString($path.Substring('/public/'.Length))
+            $relPath = $relPath -replace '/', [IO.Path]::DirectorySeparatorChar
+            # Rejeita path absoluto embutido e null bytes
+            if ([string]::IsNullOrWhiteSpace($relPath) -or $relPath.IndexOf([char]0) -ge 0 -or
+                [IO.Path]::IsPathRooted($relPath)) {
                 $response.StatusCode = 404
                 $body = [Text.Encoding]::UTF8.GetBytes('Arquivo nao encontrado.')
                 $response.ContentLength64 = $body.Length
                 $response.OutputStream.Write($body, 0, $body.Length)
+                return
             }
+            $pubRoot = [IO.Path]::GetFullPath($PublicDir)
+            if (-not $pubRoot.EndsWith([IO.Path]::DirectorySeparatorChar)) {
+                $pubRoot = $pubRoot + [IO.Path]::DirectorySeparatorChar
+            }
+            try {
+                $filePath = [IO.Path]::GetFullPath((Join-Path $PublicDir $relPath))
+            } catch {
+                $response.StatusCode = 404
+                $body = [Text.Encoding]::UTF8.GetBytes('Arquivo nao encontrado.')
+                $response.ContentLength64 = $body.Length
+                $response.OutputStream.Write($body, 0, $body.Length)
+                return
+            }
+            $underPublic = $filePath.StartsWith($pubRoot, [StringComparison]::OrdinalIgnoreCase) -or
+                ("$filePath".Equals($pubRoot.TrimEnd([IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase))
+            if (-not $underPublic -or -not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+                $response.StatusCode = 404
+                $body = [Text.Encoding]::UTF8.GetBytes('Arquivo nao encontrado.')
+                $response.ContentLength64 = $body.Length
+                $response.OutputStream.Write($body, 0, $body.Length)
+                return
+            }
+            $response.ContentType = "$(Get-WufwMimeType $filePath); charset=utf-8"
+            $bytes = [IO.File]::ReadAllBytes($filePath)
+            $response.ContentLength64 = $bytes.Length
+            $response.OutputStream.Write($bytes, 0, $bytes.Length)
             return
         }
 

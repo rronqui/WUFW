@@ -59,13 +59,20 @@ if (-not $Force) {
     }
 }
 
-$dashboardPort = 8420
-try {
-    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $dashboardPort)
-    $listener.Start()
-    $listener.Stop()
-} catch {
-    Write-SetupMessage "AVISO: a porta $dashboardPort esta em uso. O dashboard pode estar ativo." 'Yellow'
+ # Avisa se algum dashboard (porta padrão ou comum) parece ativo.
+$dashboardPorts = @(8420, 8421, 8422, 18420, 18421, 18779)
+$busyPorts = @()
+foreach ($dashboardPort in $dashboardPorts) {
+    try {
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $dashboardPort)
+        $listener.Start()
+        $listener.Stop()
+    } catch {
+        $busyPorts += $dashboardPort
+    }
+}
+if ($busyPorts.Count -gt 0) {
+    Write-SetupMessage ("AVISO: porta(s) {0} em uso. O dashboard pode estar ativo." -f ($busyPorts -join ', ')) 'Yellow'
     if (-not $Force) {
         $answer2 = Read-Host 'Feche o dashboard e tente novamente, ou use -Force para continuar. Continuar? (s/N)'
         if ($answer2 -notmatch '^[sSyY]$') {
