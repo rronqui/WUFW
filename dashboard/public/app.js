@@ -114,7 +114,7 @@ const FOCUSABLE_SELECTOR = [
 ].join(', ');
 
 function setShellInert(on) {
-  for (const el of document.querySelectorAll('.header, .context-bar, .panel-grid, .footer, .banner')) {
+  for (const el of document.querySelectorAll('.topbar, .filter-strip, .context-bar, .shell, .footer, .banner')) {
     if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert');
   }
 }
@@ -156,8 +156,8 @@ function trapFocus(container) {
       previous.focus();
       return;
     }
-    const fallback = document.querySelector('#panel-traffic .tab-active') ||
-      document.querySelector('#panel-traffic') || document.body;
+    const fallback = document.querySelector('.workspace section:not([style*="display: none"]) .row-detail-btn') ||
+      document.querySelector('.navitem-active') || document.body;
     if (fallback && typeof fallback.focus === 'function') fallback.focus();
   };
 }
@@ -174,21 +174,35 @@ function mdInline(text) {
 /* ---------------------------------------------------------------------------
    ECHARTS THEME
    --------------------------------------------------------------------------- */
+// Os gráficos ignoravam o sistema de design: tinham 9px, 10px e 11px cravados
+// no código, abaixo do piso de 12px da interface e sem seguir o tamanho de
+// fonte do navegador. Aqui a tipografia dos gráficos sai dos mesmos tokens.
+function chartFontPx() {
+  const raiz = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const xs = getComputedStyle(document.documentElement).getPropertyValue('--fs-xs').trim();
+  const rem = parseFloat(xs) || 0.75;
+  return Math.max(12, Math.round(rem * raiz));
+}
+
 function echartsTheme() {
   const cs2 = getComputedStyle(document.documentElement);
+  const v = (n, f) => cs2.getPropertyValue(n).trim() || f;
+  const fs = chartFontPx();
   return {
     backgroundColor: 'transparent',
-    textStyle: { color: cs2.getPropertyValue('--text-secondary').trim() || '#94a3b8' },
-    title: { textStyle: { color: cs2.getPropertyValue('--text-primary').trim() || '#f1f5f9' } },
+    textStyle: { color: v('--text-secondary', '#94a3b8'), fontSize: fs },
+    title: { textStyle: { color: v('--text-primary', '#f1f5f9'), fontSize: fs } },
     tooltip: {
-      backgroundColor: cs2.getPropertyValue('--bg-secondary').trim() || '#1e293b',
-      borderColor: cs2.getPropertyValue('--border').trim() || '#334155',
-      textStyle: { color: cs2.getPropertyValue('--text-primary').trim() || '#f1f5f9', fontSize: 12 }
+      backgroundColor: v('--bg-secondary', '#1e293b'),
+      borderColor: v('--border', '#334155'),
+      textStyle: { color: v('--text-primary', '#f1f5f9'), fontSize: fs }
     },
-    legend: { textStyle: { color: cs2.getPropertyValue('--text-secondary').trim() || '#94a3b8' } },
-    xAxis: { axisLine: { lineStyle: { color: cs2.getPropertyValue('--border').trim() || '#334155' } } },
-    yAxis: { axisLine: { lineStyle: { color: cs2.getPropertyValue('--border').trim() || '#334155' } },
-             splitLine: { lineStyle: { color: cs2.getPropertyValue('--border').trim() || '#334155', type: 'dashed' } } }
+    legend: { textStyle: { color: v('--text-secondary', '#94a3b8'), fontSize: fs } },
+    xAxis: { axisLine: { lineStyle: { color: v('--border', '#334155') } },
+             axisLabel: { fontSize: fs, color: v('--text-muted', '#8493a8') } },
+    yAxis: { axisLine: { lineStyle: { color: v('--border', '#334155') } },
+             axisLabel: { fontSize: fs, color: v('--text-muted', '#8493a8') },
+             splitLine: { lineStyle: { color: v('--border', '#334155'), type: 'dashed' } } }
   };
 }
 
@@ -483,6 +497,46 @@ function wufwApp() {
     showHelp: false,
     elevationDismissed: false,
 
+    /* --- navegação por seções --------------------------------------------
+       Antes os 8 painéis eram renderizados juntos numa grade: 3 a 4 telas de
+       rolagem e 22% da área vazia em tela larga, porque um card de 1100px
+       convivia com outro de 163px. Uma seção por vez elimina o problema na
+       origem — e cada seção ganha o layout que a sua informação pede. */
+    view: 'overview',
+    sections: [
+      { id: 'overview', label: 'Visão geral', icon: '◫' },
+      { id: 'traffic',  label: 'Tráfego',     icon: '⇄' },
+      { id: 'history',  label: 'Histórico',   icon: '◴' },
+      { id: 'rules',    label: 'Regras',      icon: '☷',
+        badge: () => Alpine.store('status').rules.length || '' },
+      { id: 'logs',     label: 'Logs',        icon: '≡' },
+      { id: 'audit',    label: 'Auditoria',   icon: '✓',
+        // Só chama atenção quando há problema: contador sempre visível vira ruído.
+        badge: () => {
+          const d = Alpine.store('advisor').auditData;
+          const n = ((d && (d.checks || d.issues)) || []).filter(c => c.level !== 'ok').length;
+          return n || '';
+        },
+        badgeClass: () => 'badge-warning' },
+      { id: 'advisor',  label: 'Consultor',   icon: '✉' }
+    ],
+
+    // Alertas não têm seção própria (vivem na Visão geral), mas precisam
+    // aparecer na navegação quando existem.
+    get alertCount() { return Alpine.store('traffic').alerts.length; },
+
+    setView(id) {
+      if (!this.sections.some(s => s.id === id)) return;
+      this.view = id;
+      try { localStorage.setItem('wufw-view', id); } catch {}
+      if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id);
+      // ECharts mede o contêiner na hora do setOption. Um gráfico que estava
+      // em seção oculta ficou com tamanho zero; ao exibir, precisa remedir.
+      this.$nextTick(() => requestAnimationFrame(() => {
+        window.dispatchEvent(new Event('resize'));
+      }));
+    },
+
     init() {
       document.documentElement.setAttribute('data-theme', this.theme);
       // Check prefers-color-scheme for initial theme
@@ -492,6 +546,16 @@ function wufwApp() {
           document.documentElement.setAttribute('data-theme', 'light');
         }
       }
+      // Seção inicial: âncora da URL tem prioridade sobre a última usada.
+      const doHash = location.hash.slice(1);
+      const salva = (() => { try { return localStorage.getItem('wufw-view'); } catch { return null; } })();
+      const inicial = [doHash, salva].find(v => v && this.sections.some(s => s.id === v));
+      if (inicial) this.view = inicial;
+      window.addEventListener('hashchange', () => {
+        const h = location.hash.slice(1);
+        if (h && h !== this.view) this.setView(h);
+      });
+
       if (!this.browserSupported) return;
       wsConnect();
       // O skeleton sai no primeiro dado OU quando a conexão falha — antes ele
@@ -610,6 +674,20 @@ function wufwApp() {
       // Don't capture if in input
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
       const t = Alpine.store('traffic');
+      // Sequência "g + tecla" para trocar de seção (padrão de app de teclado).
+      if (this._pendingGoto) {
+        this._pendingGoto = false;
+        clearTimeout(this._gotoTimer);
+        const destino = { v: 'overview', t: 'traffic', h: 'history', r: 'rules',
+                          l: 'logs', a: 'audit', c: 'advisor' }[e.key];
+        if (destino) { e.preventDefault(); this.setView(destino); return; }
+      }
+      if (e.key === 'g' && !this.showHelp && !t.detailOpen) {
+        this._pendingGoto = true;
+        clearTimeout(this._gotoTimer);
+        this._gotoTimer = setTimeout(() => { this._pendingGoto = false; }, 1200);
+        return;
+      }
       // Com um diálogo aberto, só Esc responde: antes 'd', 'p', '1'-'6' etc.
       // alteravam a visão por trás do modal, sem o usuário ver o efeito.
       if (this.showHelp || t.detailOpen) {
@@ -712,6 +790,7 @@ function wufwApp() {
       this.updateFilterLabel();
       Alpine.store('traffic').detailOpen = false;
       sendViewState();
+      this.setView('traffic');
     },
 
     explainThisFlow() {
@@ -735,13 +814,12 @@ function wufwApp() {
         }).catch(() => { a.loading = false; });
       }
       Alpine.store('traffic').detailOpen = false;
+      this.setView('advisor');
     },
 
     historyForThisFlow() {
       Alpine.store('traffic').detailOpen = false;
-      // Scroll to history panel and switch tab
-      const el = document.getElementById('panel-history');
-      if (el) el.scrollIntoView({ behavior: 'smooth' });
+      this.setView('history');
     },
 
     addressClassBadge(cls) { return addressClassBadge(cls); },
@@ -763,7 +841,6 @@ function wufwTrafficPanel() {
     areaChart: null,
     treemapChart: null,
     donutChart: null,
-    sankeyChart: null,
 
     init() {
       this.$watch('mode', () => {
@@ -961,8 +1038,6 @@ function wufwTrafficPanel() {
           this.renderDonut();
           break;
       }
-      // Sankey for flows mode
-      if (this.mode === 'flows') this.renderSankey();
     },
 
     renderSparkline() {
@@ -1015,7 +1090,7 @@ function wufwTrafficPanel() {
         legend: { data: ['Allow', 'Drop'], ...echartsTheme().legend },
         grid: { top: 30, bottom: 10, left: 8, right: 16, containLabel: true },
         xAxis: { type: 'value' },
-        yAxis: { type: 'category', data: labels, axisLabel: { fontSize: 10 } },
+        yAxis: { type: 'category', data: labels, axisLabel: { fontSize: chartFontPx() } },
         series: [
           { name: 'Allow', type: 'bar', stack: 'total', data: allowData, itemStyle: { color: '#22c55e' } },
           { name: 'Drop', type: 'bar', stack: 'total', data: dropData, itemStyle: { color: '#ef4444' } }
@@ -1047,7 +1122,7 @@ function wufwTrafficPanel() {
           data: data,
           roam: false,
           breadcrumb: { show: false },
-          label: { show: true, fontSize: 11, color: '#fff' }
+          label: { show: true, fontSize: chartFontPx(), color: '#fff' }
         }]
       });
     },
@@ -1065,42 +1140,12 @@ function wufwTrafficPanel() {
           type: 'pie',
           radius: ['40%', '70%'],
           data: data,
-          label: { show: true, fontSize: 12 },
+          label: { show: true, fontSize: chartFontPx() },
           emphasis: { itemStyle: { shadowBlur: 10, shadowOffsetX: 0, shadowColor: 'rgba(0,0,0,0.5)' } }
         }]
       });
     },
 
-    renderSankey() {
-      const rows = (Alpine.store('traffic').summary?.topFlows || []).slice(0, 8);
-      if (!this.sankeyChart) this.sankeyChart = makeChart(this.$refs.sankeyChart);
-      if (!this.sankeyChart) return;
-      if (rows.length === 0) { clearChart(this.sankeyChart); return; }
-      const nodes = new Set();
-      const links = [];
-      rows.forEach(r => {
-        const src = r.src || '?';
-        const port = (r.port || '?') + '/' + (r.proto || '');
-        const dst = r.dst || '?';
-        nodes.add(src);
-        nodes.add(port);
-        nodes.add(dst);
-        links.push({ source: src, target: port, value: r.total || 1 });
-        links.push({ source: port, target: dst, value: r.total || 1 });
-      });
-      this.sankeyChart.setOption({
-        ...echartsTheme(),
-        tooltip: { trigger: 'item', ...echartsTheme().tooltip },
-        series: [{
-          type: 'sankey',
-          data: [...nodes].map(n => ({ name: n })),
-          links: links,
-          emphasis: { focus: 'adjacency' },
-          lineStyle: { color: 'gradient', curveness: 0.5 },
-          label: { fontSize: 10 }
-        }]
-      });
-    }
   };
 }
 
@@ -1273,7 +1318,7 @@ function wufwHistoryPanel() {
         tooltip: { trigger: 'axis', ...echartsTheme().tooltip },
         legend: { data: ['Allow', 'Drop'], ...echartsTheme().legend },
         grid: { top: 30, bottom: 30, left: 10, right: 10, containLabel: true },
-        xAxis: { type: 'category', data: times, axisLabel: { fontSize: 10 } },
+        xAxis: { type: 'category', data: times, axisLabel: { fontSize: chartFontPx() } },
         yAxis: { type: 'value' },
         dataZoom: [{ type: 'inside' }],
         series: [
@@ -1306,9 +1351,9 @@ function wufwHistoryPanel() {
         ...echartsTheme(),
         tooltip: { ...echartsTheme().tooltip, formatter: p => days[p.value[1]] + ' ' + hours[p.value[0]] + ' — ' + p.value[2] + ' drops' },
         grid: { top: 10, bottom: 30, left: 40, right: 10 },
-        xAxis: { type: 'category', data: hours, splitArea: { show: true }, axisLabel: { fontSize: 9 } },
+        xAxis: { type: 'category', data: hours, splitArea: { show: true }, axisLabel: { fontSize: chartFontPx() } },
         yAxis: { type: 'category', data: days, splitArea: { show: true } },
-        visualMap: { min: 0, max: Math.max(...heatData.map(d => d[2]), 1), calculable: true, orient: 'horizontal', left: 'center', bottom: 0, inRange: { color: ['#1e293b', '#eab308', '#ef4444'] }, textStyle: { color: '#94a3b8' } },
+        visualMap: { min: 0, max: Math.max(...heatData.map(d => d[2]), 1), calculable: true, orient: 'horizontal', left: 'center', bottom: 0, inRange: { color: ['#1e293b', '#eab308', '#ef4444'] }, textStyle: { color: getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim() || '#8493a8', fontSize: chartFontPx() } },
         series: [{ type: 'heatmap', data: heatData, label: { show: false }, emphasis: { itemStyle: { shadowBlur: 10, shadowColor: 'rgba(0,0,0,0.5)' } } }]
       });
     },
@@ -1324,7 +1369,7 @@ function wufwHistoryPanel() {
         tooltip: { ...echartsTheme().tooltip },
         grid: { top: 10, bottom: 10, left: 10, right: 20, containLabel: true },
         xAxis: { type: 'value' },
-        yAxis: { type: 'category', data: labels, axisLabel: { fontSize: 10 } },
+        yAxis: { type: 'category', data: labels, axisLabel: { fontSize: chartFontPx() } },
         series: [{ type: 'bar', data: vals, itemStyle: { color: '#38bdf8' } }]
       });
     },
@@ -1340,7 +1385,7 @@ function wufwHistoryPanel() {
         tooltip: { ...echartsTheme().tooltip },
         grid: { top: 10, bottom: 10, left: 10, right: 20, containLabel: true },
         xAxis: { type: 'value' },
-        yAxis: { type: 'category', data: labels, axisLabel: { fontSize: 10 } },
+        yAxis: { type: 'category', data: labels, axisLabel: { fontSize: chartFontPx() } },
         series: [{ type: 'bar', data: vals, itemStyle: { color: '#eab308' } }]
       });
     }
@@ -1495,7 +1540,7 @@ function wufwLogsPanel() {
         ...echartsTheme(),
         tooltip: { ...echartsTheme().tooltip },
         grid: { top: 10, bottom: 20, left: 10, right: 10, containLabel: true },
-        xAxis: { type: 'category', data: keys, axisLabel: { fontSize: 9, rotate: 45 } },
+        xAxis: { type: 'category', data: keys, axisLabel: { fontSize: chartFontPx(), rotate: 45 } },
         yAxis: { type: 'value' },
         series: [{ type: 'bar', data: vals, itemStyle: { color: '#38bdf8' } }]
       });

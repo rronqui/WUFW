@@ -43,20 +43,47 @@ O painel web é a única superfície gráfica do produto e recebeu os mesmos
 critérios da CLI. Duas regras governam o desenho: **nunca afirmar o que não se
 sabe** e **nunca deixar a ausência de dado parecer ausência de tráfego**.
 
+### Arquitetura da informação
+
+A primeira versão renderizava oito painéis de peso igual numa grade. Medido em
+1600px: 2926px de página (3 a 4 telas de rolagem) e 22% da área ocupada por
+vão de grade — consequência de um card de 1123px conviver na mesma linha com
+outro de 163px. Nenhum algoritmo de empacotamento resolve essa disparidade:
+colunas CSS zeram o vão mas forçam duas passadas de rolagem, e masonry em grid
+piora para 22%.
+
+A correção foi na origem: **uma seção por vez**, cada uma com o layout que a
+sua informação pede, sob uma navegação lateral persistente.
+
+- `Visão geral` responde "está tudo bem agora?" sem rolagem: indicadores,
+  alertas, postura de segurança e principais fluxos.
+- O antigo card `Status` virou faixa de pílulas na barra superior — os mesmos
+  quatro valores, sempre visíveis, sem consumir uma célula da grade.
+- Em `Tráfego`, tabela e gráfico ficam lado a lado acima de 1200px. Empilhados
+  somavam ~1100px de card e obrigavam o resto da tela a orbitar em volta.
+- Nenhuma informação foi removida na reorganização; o Sankey foi o único
+  elemento eliminado, por três motivos somados (ver limites deliberados).
+
+Resultado medido, com os mesmos dados: **2926px → 1000px**, sem rolagem
+vertical em 1600px e sem rolagem horizontal em 375px, 1024px e 1600px.
+
 | Área | Critério de aceite | Implementação |
 |---|---|---|
 | Silêncio explicado | Painel vazio nunca é ambíguo | pontos cegos do servidor (logging off/low, log inacessível) viram faixa no topo; a dica do estado vazio deriva do estado real, nunca de texto fixo |
 | Dado obsoleto | Gráfico jamais mostra o que já não existe | todos os gráficos são limpos quando a janela esvazia ou a faixa histórica muda; nenhum retém a última série |
 | Falha de consulta | Erro de rede não se disfarça de vazio | cada painel tem estado de erro próprio, com a mensagem HTTP e botão de repetir |
-| Prioridade visual | Severidade decide a posição na tela | alerta ativo move o card de Alertas para o início da grade; a tabela tem teto de altura para não empurrar o resto |
+| Prioridade visual | Severidade decide a posição na tela | alertas ficam na Visão geral, primeira seção e destino padrão, com contador na navegação; a tabela tem teto de altura |
 | Densidade | Nenhum bloco reserva espaço que não usa | gráficos e área de histórico só ocupam altura quando têm dados |
 | Legibilidade de gráfico | Rótulo longo não vira ruído | barras horizontais com rótulo no eixo Y e texto completo no tooltip |
 | Ação por linha | Drill-down descoberto sem instrução | botão "Detalhe" explícito em cada linha, além de duplo clique e Enter — duplo toque não funciona em touch |
 | Diálogos | Foco e leitura seguem o diálogo | drawer e modal movem o foco para dentro, prendem o Tab, restauram o foco ao fechar e marcam o fundo como `inert` |
 | Atalhos | Teclado não age no que está oculto | com diálogo aberto só Esc responde; o rodapé descreve os atalhos que existem de fato |
-| Contraste | Texto legível nos dois temas | todos os pares texto/fundo dos tokens em ≥ 4,5:1 (WCAG AA), medidos e versionados |
-| Tamanho de fonte | Respeitar a preferência do navegador | raiz em `100%` e componentes em `rem`; antes a raiz era 14px fixo |
-| Responsividade | Sem corte nem rolagem horizontal | verificado em 375px, 800px e 1440px; cards curtos não esticam até a altura da linha |
+| Contraste | Texto legível nos dois temas | todos os pares texto/fundo em ≥ 4,5:1 (WCAG AA), medidos por varredura de cada elemento contra o seu fundo real |
+| Escala tipográfica | Nada ilegível, em lugar nenhum | piso de 12px na interface **e no interior dos gráficos**, que tinham 9px e 10px cravados em JavaScript, fora do sistema |
+| Responsividade | Sem corte nem rolagem horizontal | varredura instrumentada em 375px, 1024px e 1600px, em todas as seções |
+| Tamanho de fonte | Respeitar a preferência do navegador | raiz em `100%` e componentes em `rem`, inclusive a tipografia do ECharts; antes a raiz era 14px fixo |
+| Alvo de toque | Mínimo de 24x24 (WCAG 2.2 AA) | botões de linha, toggles, remoção de chip e fechamento de faixa |
+| Densidade da grade | Sem vão entre blocos | uma seção por vez; a grade de oito painéis desperdiçava 22% da área em 1600px |
 | Somente leitura | O painel nunca muta o firewall | nenhum endpoint de escrita; o Consultor sugere comandos e o usuário aplica na CLI |
 | Consultor | Resposta útil sem IA configurada | expert system offline determinístico; a camada LLM é opcional e cai para o offline em qualquer falha |
 
