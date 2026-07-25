@@ -57,7 +57,10 @@
   --bg-overlay: rgba(0,0,0,0.3);
   --text-primary: #1e293b;
   --text-secondary: #475569;
-  --text-muted: #64748b;
+  /* Calibrado contra os TRÊS fundos onde aparece — card branco, barra
+     superior/rodapé (--bg-secondary) e página (--bg-primary). O valor
+     anterior passava em branco (4,76) e reprovava na barra (4,34). */
+  --text-muted: #5d6b7d;
   --accent: #0369a1;
   --accent-hover: #075985;
   --accent-bg: rgba(3,105,161,0.08);
