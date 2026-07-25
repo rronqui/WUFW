@@ -559,6 +559,25 @@ try {
         $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main advisor show 2>&1 | Out-String
         $LASTEXITCODE -eq 0 -and $out -match 'não configurado'
     }
+    Test-Check 'wufw --dashboard-port 8420 sem --dashboard retorna erro' {
+        # A validação comparava com o default e deixava passar justamente 8420.
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --dashboard-port 8420 2>&1 | Out-String
+        $LASTEXITCODE -eq 2 -and $out -match 'só é válido com --dashboard'
+    }
+    Test-Check 'wufw funciona sem a pasta dashboard/' {
+        # Sem guarda, o dot-source de notifications.ps1/advisor.ps1 derrubava
+        # TODO comando já no carregamento do script.
+        $solo = Join-Path $env:TEMP ('wufw-solo-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $solo -Force)
+        try {
+            Copy-Item -LiteralPath $main -Destination (Join-Path $solo 'wufw.ps1') -Force
+            $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $solo 'wufw.ps1') --version 2>&1 | Out-String
+            $okVersao = ($LASTEXITCODE -eq 0 -and $out -match '^wufw\s+\d+\.\d+\.\d+')
+            $outAdv = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $solo 'wufw.ps1') advisor show 2>&1 | Out-String
+            $okAviso = ($LASTEXITCODE -ne 0 -and $outAdv -match 'instalação incompleta')
+            $okVersao -and $okAviso
+        } finally { Remove-Item -LiteralPath $solo -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 finally {
     $env:ProgramData = $oldProgramData

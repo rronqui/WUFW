@@ -42,6 +42,20 @@
     <button class="banner-close" @click="dismissElevation()" aria-label="Dispensar aviso">&times;</button>
   </div>
 
+  <!-- Blind spots: o painel precisa declarar o que NÃO está vendo.
+       Sem isto, log inacessível ou logging desligado apareciam apenas como
+       "nenhum evento na janela" — silêncio indistinguível de tráfego zero. -->
+  <template x-if="$store.traffic.blindSpots && $store.traffic.blindSpots.length > 0">
+    <div class="banner banner-warning" role="alert" aria-live="polite">
+      <span class="banner-icon">&#x1F441;</span>
+      <span>
+        <template x-for="(spot, i) in $store.traffic.blindSpots" :key="i">
+          <span class="blindspot-item" x-text="spot"></span>
+        </template>
+      </span>
+    </div>
+  </template>
+
   <!-- Events lost banner -->
   <div x-show="$store.traffic.lost > 0"
        x-cloak
@@ -97,7 +111,7 @@
         <span x-text="theme === 'dark' ? '&#x2600;' : '&#x1F319;'"></span>
       </button>
       <!-- Help -->
-      <button class="btn-icon" @click="showHelp = !showHelp" aria-label="Ajuda" title="Ajuda (?)">?</button>
+      <button class="btn-icon" @click="showHelp ? closeHelp() : openHelp()" aria-label="Ajuda" title="Ajuda (?)">?</button>
     </div>
   </header>
 
@@ -197,14 +211,17 @@
               <th scope="col" @click="sortBy('allowed')" class="sortable">Allow <span x-show="sortCol==='allowed'" x-text="sortDir==='asc'?'▲':'▼'"></span></th>
               <th scope="col" @click="sortBy('dropped')" class="sortable">Drop <span x-show="sortCol==='dropped'" x-text="sortDir==='asc'?'▲':'▼'"></span></th>
               <th scope="col">Rótulo</th>
+              <th scope="col"><span class="sr-only">Ações</span></th>
             </tr>
           </thead>
           <tbody>
             <template x-if="filteredRows.length === 0">
-              <tr><td colspan="4" class="empty-state">
+              <tr><td colspan="5" class="empty-state">
                 <div class="empty-icon">&#x1F4ED;</div>
                 <div>Nenhum evento na janela.</div>
-                <div class="empty-hint">Possível causa: logging em 'low'. Comando: <code>wufw logging medium</code></div>
+                <template x-for="(reason, ri) in emptyReasons" :key="ri">
+                  <div class="empty-hint" x-text="reason"></div>
+                </template>
               </td></tr>
             </template>
             <template x-for="(row, i) in filteredRows" :key="i">
@@ -213,17 +230,23 @@
                 <td class="cell-allow" x-text="row.allowed ?? row.allow ?? 0"></td>
                 <td class="cell-drop" x-text="row.dropped ?? row.drop ?? 0"></td>
                 <td x-text="rowLabel(row)"></td>
+                <td class="cell-actions">
+                  <button class="row-detail-btn" @click.stop="openDetail(row)"
+                          :aria-label="'Ver detalhe de ' + rowLabel(row)" title="Ver detalhe do fluxo">Detalhe</button>
+                </td>
               </tr>
             </template>
           </tbody>
         </table>
       </div>
 
-      <!-- ECharts: area + treemap + donut + sankey -->
-      <div class="chart-area" x-ref="trafficChart" x-show="mode === 'flows' || mode === 'sources' || mode === 'destinations'" aria-label="Gráfico de tráfego"></div>
-      <div class="chart-area" x-ref="treemapChart" x-show="mode === 'ports'" aria-label="Treemap de portas"></div>
-      <div class="chart-area" x-ref="donutChart" x-show="mode === 'protocols'" aria-label="Donut de protocolos"></div>
-      <div class="chart-area" x-ref="sankeyChart" x-show="mode === 'flows'" aria-label="Sankey de fluxos"></div>
+      <!-- ECharts: area + treemap + donut + sankey.
+           A condição inclui filteredRows: um gráfico sem linhas era área morta
+           de 220px logo abaixo de "nenhum evento na janela". -->
+      <div class="chart-area" x-ref="trafficChart" x-show="filteredRows.length > 0 && (mode === 'flows' || mode === 'sources' || mode === 'destinations')" aria-label="Gráfico de tráfego"></div>
+      <div class="chart-area" x-ref="treemapChart" x-show="filteredRows.length > 0 && mode === 'ports'" aria-label="Treemap de portas"></div>
+      <div class="chart-area" x-ref="donutChart" x-show="filteredRows.length > 0 && mode === 'protocols'" aria-label="Donut de protocolos"></div>
+      <div class="chart-area" x-ref="sankeyChart" x-show="filteredRows.length > 0 && mode === 'flows'" aria-label="Sankey de fluxos"></div>
 
       <!-- Other flows / no port count -->
       <div class="table-footer" x-show="$store.traffic.summary?.otherFlows > 0">
@@ -234,67 +257,6 @@
       </div>
     </div>
 
-    <!-- ==================== DETAIL DRAWER ==================== -->
-    <div class="drawer" :class="$store.traffic.detailOpen && 'drawer-open'" x-show="$store.traffic.detailOpen" x-cloak role="dialog" aria-label="Detalhe do fluxo" aria-modal="true">
-      <div class="drawer-header">
-        <h3>Detalhe do Fluxo</h3>
-        <button class="btn-icon" @click="$store.traffic.detailOpen = false" aria-label="Fechar detalhe">&times;</button>
-      </div>
-      <div class="drawer-body" x-show="$store.traffic.detailInfo">
-        <div class="detail-row">
-          <span class="detail-label">Origem</span>
-          <span x-text="$store.traffic.detail?.src ?? ''"></span>
-          <span x-show="$store.traffic.detailInfo?.srcClass" class="badge" :class="addressClassBadge($store.traffic.detailInfo?.srcClass)" x-text="$store.traffic.detailInfo?.srcClass"></span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">Destino</span>
-          <span x-text="$store.traffic.detail?.dst ?? ''"></span>
-          <span x-show="$store.traffic.detailInfo?.dstClass" class="badge" :class="addressClassBadge($store.traffic.detailInfo?.dstClass)" x-text="$store.traffic.detailInfo?.dstClass"></span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">Porta/Proto</span>
-          <span x-text="($store.traffic.detail?.port ?? '') + '/' + ($store.traffic.detail?.proto ?? '')"></span>
-          <span x-show="$store.traffic.detailInfo?.service" class="badge badge-info" x-text="$store.traffic.detailInfo?.service"></span>
-        </div>
-        <div class="detail-row" x-show="$store.traffic.detailInfo?.matched">
-          <span class="detail-label">Regra</span>
-          <span class="mono" x-text="$store.traffic.detailInfo?.matched ? '#' + $store.traffic.detailInfo.matched.number + ' ' + $store.traffic.detailInfo.matched.text : 'nenhuma regra declarada do WUFW casa'"></span>
-        </div>
-        <div class="detail-row" x-show="$store.traffic.detailInfo?.listening">
-          <span class="detail-label">Processo</span>
-          <span class="mono" x-text="$store.traffic.detailInfo?.listening ?? 'nada escuta — provável ruído ou varredura'"></span>
-        </div>
-        <div class="detail-row" x-show="$store.traffic.detailInfo?.dns">
-          <span class="detail-label">DNS</span>
-          <span x-text="$store.traffic.detailInfo?.dns"></span>
-        </div>
-        <div class="detail-row" x-show="$store.traffic.detailInfo?.first">
-          <span class="detail-label">Período</span>
-          <span x-text="formatDetailTime($store.traffic.detailInfo)"></span>
-        </div>
-        <div class="detail-stats">
-          <span class="detail-stat">Total: <strong x-text="$store.traffic.detailInfo?.total ?? 0"></strong></span>
-          <span class="detail-stat cell-allow">Allow: <strong x-text="$store.traffic.detailInfo?.allowed ?? 0"></strong></span>
-          <span class="detail-stat cell-drop">Drop: <strong x-text="$store.traffic.detailInfo?.dropped ?? 0"></strong></span>
-        </div>
-        <div class="detail-mini-timeline" x-ref="miniTimelineChart" aria-label="Mini timeline do fluxo"></div>
-        <div x-show="$store.traffic.detailInfo?.suggestedRule" class="detail-rule">
-          <span class="detail-label">Regra sugerida</span>
-          <div class="rule-box">
-            <code x-text="$store.traffic.detailInfo?.suggestedRule"></code>
-            <button class="btn-small btn-accent" @click="copyToClipboard($store.traffic.detailInfo?.suggestedRule)" aria-label="Copiar regra sugerida">Copiar</button>
-          </div>
-        </div>
-        <div class="detail-actions">
-          <button class="btn-small btn-accent" @click="filterThisFlow()" aria-label="Filtrar este fluxo">Filtrar este fluxo</button>
-          <button class="btn-small" @click="explainThisFlow()" aria-label="Explicar este fluxo">Explicar</button>
-          <button class="btn-small" @click="historyForThisFlow()" aria-label="Ver histórico deste fluxo">Histórico</button>
-        </div>
-      </div>
-      <div class="drawer-body" x-show="!$store.traffic.detailInfo">
-        <div class="spinner"></div> Carregando detalhes...
-      </div>
-    </div>
 
     <!-- ==================== STATUS PANEL ==================== -->
     <div class="card" x-data="wufwStatusPanel()" id="panel-status">
@@ -336,7 +298,7 @@
               <h3>Regras Temporárias</h3>
               <template x-for="t in $store.status.temporary" :key="t.id">
                 <div class="temp-rule">
-                  <span class="mono" x-text="t.id"></span>
+                  <span class="mono" x-text="t.text || t.id"></span>
                   <span class="badge badge-warning" x-text="formatRemaining(t.remainingSeconds)"></span>
                 </div>
               </template>
@@ -347,7 +309,9 @@
     </div>
 
     <!-- ==================== ALERTS PANEL ==================== -->
-    <div class="card" x-data="wufwAlertsPanel()" id="panel-alerts">
+    <!-- order:-1 leva os alertas para o início da grade: um portscan ativo
+         ficava três telas abaixo, depois da tabela e dos gráficos. -->
+    <div class="card" x-data="wufwAlertsPanel()" id="panel-alerts" :style="alerts.length > 0 ? 'order:-1' : ''">
       <div class="card-header">
         <h2>Alertas</h2>
         <span class="badge" :class="alerts.length > 0 ? 'badge-danger' : 'badge-success'" x-text="alerts.length"></span>
@@ -369,7 +333,7 @@
                 <div class="alert-meta">
                   <span x-show="a.source" class="mono" x-text="a.source"></span>
                   <span x-show="a.evidence" x-text="a.evidence + ' evidências'"></span>
-                  <span class="alert-ttl" x-show="a.ttlSeconds" x-text="a.ttlSeconds + 's restantes'"></span>
+                  <span class="alert-ttl" x-show="a.remaining" x-text="a.remaining + 's restantes'"></span>
                 </div>
               </div>
             </div>
@@ -441,21 +405,34 @@
         </div>
       </div>
       <div class="card-body">
-        <template x-if="!historyData || historyData.length === 0">
+        <template x-if="error">
+          <div class="panel-error" role="alert">
+            <span>&#x26A0;</span>
+            <div class="panel-error-body">
+              <div>Não foi possível carregar o histórico.</div>
+              <div class="panel-error-detail" x-text="error"></div>
+            </div>
+            <button class="btn-small" @click="setRange(range)">Repetir</button>
+          </div>
+        </template>
+        <template x-if="!error && !hasData">
           <div class="empty-state">
             <div class="empty-icon">&#x1F4C5;</div>
             <div>Sem dados históricos</div>
-            <div class="empty-hint">O histórico é coletado enquanto o dashboard está ativo.</div>
+            <div class="empty-hint">O histórico é coletado enquanto o dashboard está ativo, uma amostra por minuto.</div>
           </div>
         </template>
-        <!-- Timeline B1 -->
-        <div class="chart-area" x-ref="historyTimeline" aria-label="Timeline de tráfego"></div>
-        <!-- Heatmap B2 -->
-        <div class="chart-area chart-medium" x-ref="historyHeatmap" aria-label="Heatmap horário"></div>
-        <!-- Top sources B3 -->
-        <div class="chart-area chart-medium" x-ref="historyTopSources" aria-label="Top origens históricas"></div>
-        <!-- Top ports B4 -->
-        <div class="chart-area chart-medium" x-ref="historyTopPorts" aria-label="Top portas históricas"></div>
+        <!-- Os quatro gráficos reservavam ~760px de altura mesmo vazios. -->
+        <div x-show="hasData">
+          <!-- Timeline B1 -->
+          <div class="chart-area" x-ref="historyTimeline" aria-label="Timeline de tráfego"></div>
+          <!-- Heatmap B2 -->
+          <div class="chart-area chart-medium" x-ref="historyHeatmap" aria-label="Heatmap horário"></div>
+          <!-- Top sources B3 -->
+          <div class="chart-area chart-medium" x-ref="historyTopSources" aria-label="Top origens históricas"></div>
+          <!-- Top ports B4 -->
+          <div class="chart-area chart-medium" x-ref="historyTopPorts" aria-label="Top portas históricas"></div>
+        </div>
       </div>
     </div>
 
@@ -466,7 +443,17 @@
         <span class="badge badge-info" x-text="rules.length"></span>
       </div>
       <div class="card-body">
-        <template x-if="rules.length === 0">
+        <template x-if="$store.api.errors.rules">
+          <div class="panel-error" role="alert">
+            <span>&#x26A0;</span>
+            <div class="panel-error-body">
+              <div>Não foi possível ler as regras.</div>
+              <div class="panel-error-detail" x-text="$store.api.errors.rules"></div>
+            </div>
+            <button class="btn-small" @click="retryFailed()">Repetir</button>
+          </div>
+        </template>
+        <template x-if="!$store.api.errors.rules && rules.length === 0">
           <div class="empty-state">
             <div class="empty-icon">&#x1F4D6;</div>
             <div>Nenhuma regra declarada</div>
@@ -480,8 +467,7 @@
                 <span class="rule-index" x-text="'#' + (r.index || i + 1)"></span>
                 <span class="badge" :class="r.action === 'allow' ? 'badge-success' : 'badge-danger'" x-text="r.action"></span>
                 <span class="rule-text mono" x-text="r.text"></span>
-                <span x-show="r.temporary" class="badge badge-warning" x-text="r.temporary ? formatRemaining(r.temporary.remainingSeconds) : ''"></span>
-                <span x-show="r.shadowed" class="badge badge-danger">sombreada</span>
+                <span x-show="r.expiresAt" class="badge badge-warning" x-text="formatExpiry(r.expiresAt)"></span>
                 <span class="rule-expand" x-text="expandedRule === i ? '▲' : '▼'"></span>
               </div>
               <div x-show="expandedRule === i" class="rule-detail">
@@ -505,7 +491,17 @@
         <span class="badge" :class="scoreBadge" x-text="score !== null ? score + '/100' : '...'"></span>
       </div>
       <div class="card-body">
-        <template x-if="!auditData">
+        <template x-if="$store.api.errors.audit">
+          <div class="panel-error" role="alert">
+            <span>&#x26A0;</span>
+            <div class="panel-error-body">
+              <div>Não foi possível executar a auditoria.</div>
+              <div class="panel-error-detail" x-text="$store.api.errors.audit"></div>
+            </div>
+            <button class="btn-small" @click="retryFailed()">Repetir</button>
+          </div>
+        </template>
+        <template x-if="!$store.api.errors.audit && !auditData">
           <div class="empty-state">
             <div class="empty-icon">&#x1F50D;</div>
             <div>Carregando auditoria...</div>
@@ -550,8 +546,18 @@
           <input type="text" class="filter-input filter-input-sm" x-model="fromFilter" @keydown.enter="loadLogs()" placeholder="De" aria-label="Filtro de origem">
           <button class="btn-small btn-accent" @click="loadLogs()" aria-label="Atualizar logs">Atualizar</button>
         </div>
+        <template x-if="error">
+          <div class="panel-error" role="alert">
+            <span>&#x26A0;</span>
+            <div class="panel-error-body">
+              <div>Não foi possível ler o log do firewall.</div>
+              <div class="panel-error-detail" x-text="error"></div>
+            </div>
+            <button class="btn-small" @click="loadLogs()">Repetir</button>
+          </div>
+        </template>
         <!-- Log histogram -->
-        <div class="chart-area chart-small" x-ref="logHistogram" aria-label="Histograma temporal de logs"></div>
+        <div class="chart-area chart-small" x-show="entries.length > 0" x-ref="logHistogram" aria-label="Histograma temporal de logs"></div>
         <!-- Log table -->
         <div class="table-wrap">
           <table class="data-table" role="grid" aria-label="Entradas de log">
@@ -578,8 +584,8 @@
                 <tr :class="e.action === 'DROP' ? 'row-drop' : 'row-allow'">
                   <td class="mono" x-text="formatLogTime(e.ts)"></td>
                   <td><span class="badge" :class="e.action === 'DROP' ? 'badge-danger' : 'badge-success'" x-text="e.action"></span></td>
-                  <td x-text="e.direction"></td>
-                  <td x-text="e.protocol"></td>
+                  <td x-text="e.dir"></td>
+                  <td x-text="e.proto"></td>
                   <td class="mono" x-text="e.src + (e.srcPort ? ':' + e.srcPort : '')"></td>
                   <td class="mono" x-text="e.dst + (e.dstPort ? ':' + e.dstPort : '')"></td>
                   <td class="mono" x-text="e.dstPort || '-'"></td>
@@ -600,12 +606,77 @@
 
   </main>
 
+  <!-- ==================== DETAIL DRAWER ==================== -->
+  <div class="drawer" :class="$store.traffic.detailOpen && 'drawer-open'" x-show="$store.traffic.detailOpen" x-cloak tabindex="-1" role="dialog" aria-label="Detalhe do fluxo" aria-modal="true">
+    <div class="drawer-header">
+      <h3>Detalhe do Fluxo</h3>
+      <button class="btn-icon" @click="closeDetail()" aria-label="Fechar detalhe">&times;</button>
+    </div>
+    <div class="drawer-body" x-show="$store.traffic.detailInfo">
+      <div class="detail-row">
+        <span class="detail-label">Origem</span>
+        <span x-text="$store.traffic.detail?.src ?? ''"></span>
+        <span x-show="$store.traffic.detailInfo?.srcClass" class="badge" :class="addressClassBadge($store.traffic.detailInfo?.srcClass)" x-text="$store.traffic.detailInfo?.srcClass"></span>
+      </div>
+      <div class="detail-row">
+        <span class="detail-label">Destino</span>
+        <span x-text="$store.traffic.detail?.dst ?? ''"></span>
+        <span x-show="$store.traffic.detailInfo?.dstClass" class="badge" :class="addressClassBadge($store.traffic.detailInfo?.dstClass)" x-text="$store.traffic.detailInfo?.dstClass"></span>
+      </div>
+      <div class="detail-row">
+        <span class="detail-label">Porta/Proto</span>
+        <span x-text="($store.traffic.detail?.port ?? '') + '/' + ($store.traffic.detail?.proto ?? '')"></span>
+        <span x-show="$store.traffic.detailInfo?.service" class="badge badge-info" x-text="$store.traffic.detailInfo?.service"></span>
+      </div>
+      <!-- Sem x-show: o texto alternativo ("nenhuma regra casa", "nada
+           escuta") é a informação mais útil do drawer e era inalcançável,
+           porque a própria condição escondia a linha. -->
+      <div class="detail-row">
+        <span class="detail-label">Regra</span>
+        <span class="mono" x-text="$store.traffic.detailInfo?.matched ? '#' + $store.traffic.detailInfo.matched.number + ' ' + $store.traffic.detailInfo.matched.text : 'nenhuma regra declarada do WUFW casa'"></span>
+      </div>
+      <div class="detail-row" x-show="($store.traffic.detail?.dir || '').toUpperCase() !== 'OUT'">
+        <span class="detail-label">Processo</span>
+        <span class="mono" x-text="$store.traffic.detailInfo?.listening || 'nada escuta nesta porta — provável ruído ou varredura'"></span>
+      </div>
+      <div class="detail-row" x-show="$store.traffic.detailInfo?.dns">
+        <span class="detail-label">DNS</span>
+        <span x-text="$store.traffic.detailInfo?.dns"></span>
+      </div>
+      <div class="detail-row" x-show="$store.traffic.detailInfo?.first">
+        <span class="detail-label">Período</span>
+        <span x-text="formatDetailTime($store.traffic.detailInfo)"></span>
+      </div>
+      <div class="detail-stats">
+        <span class="detail-stat">Total: <strong x-text="$store.traffic.detailInfo?.total ?? 0"></strong></span>
+        <span class="detail-stat cell-allow">Allow: <strong x-text="$store.traffic.detailInfo?.allowed ?? 0"></strong></span>
+        <span class="detail-stat cell-drop">Drop: <strong x-text="$store.traffic.detailInfo?.dropped ?? 0"></strong></span>
+      </div>
+      <div class="detail-mini-timeline" x-ref="miniTimelineChart" aria-label="Mini timeline do fluxo"></div>
+      <div x-show="$store.traffic.detailInfo?.suggestedRule" class="detail-rule">
+        <span class="detail-label">Regra sugerida</span>
+        <div class="rule-box">
+          <code x-text="$store.traffic.detailInfo?.suggestedRule"></code>
+          <button class="btn-small btn-accent" @click="copyToClipboard($store.traffic.detailInfo?.suggestedRule)" aria-label="Copiar regra sugerida">Copiar</button>
+        </div>
+      </div>
+      <div class="detail-actions">
+        <button class="btn-small btn-accent" @click="filterThisFlow()" aria-label="Filtrar este fluxo">Filtrar este fluxo</button>
+        <button class="btn-small" @click="explainThisFlow()" aria-label="Explicar este fluxo">Explicar</button>
+        <button class="btn-small" @click="historyForThisFlow()" aria-label="Ver histórico deste fluxo">Histórico</button>
+      </div>
+    </div>
+    <div class="drawer-body" x-show="!$store.traffic.detailInfo">
+      <div class="spinner"></div> Carregando detalhes...
+    </div>
+  </div>
+
   <!-- Help modal -->
-  <div class="modal-overlay" x-show="showHelp" x-cloak @click.self="showHelp = false" role="dialog" aria-label="Ajuda" aria-modal="true">
-    <div class="modal">
+  <div class="modal-overlay" x-show="showHelp" x-cloak @click.self="closeHelp()">
+    <div class="modal" tabindex="-1" role="dialog" aria-label="Ajuda" aria-modal="true">
       <div class="modal-header">
         <h2>Ajuda — Atalhos e Controles</h2>
-        <button class="btn-icon" @click="showHelp = false" aria-label="Fechar ajuda">&times;</button>
+        <button class="btn-icon" @click="closeHelp()" aria-label="Fechar ajuda">&times;</button>
       </div>
       <div class="modal-body">
         <div class="help-grid">
@@ -634,7 +705,7 @@
   <!-- Footer -->
   <footer class="footer" role="contentinfo">
     <span>WUFW Dashboard</span>
-    <span class="footer-muted">Alt+1-6: visões · d: drops · a: allows · p: pausar · f: filtro · +/-: janela · ?: ajuda</span>
+    <span class="footer-muted">1-6: visões · d: drops · a: allows · n: ruído · p: pausar · f: filtro · +/-: janela · ?: ajuda</span>
   </footer>
 
   <!-- Scripts (vendor first, then app) -->

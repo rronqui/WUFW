@@ -30,9 +30,27 @@ function Test-WufwInQuietHours {
     param($Config, [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
     $start = [TimeSpan]::Parse($Config.quietHours.start)
     $end = [TimeSpan]::Parse($Config.quietHours.end)
-    $current = $Now.UtcDateTime.TimeOfDay
+    # quietHours é hora de parede do usuário ('23:00'-'07:00'). Comparar em UTC
+    # deslocava a janela silenciosa pelo fuso (em UTC-3, silenciava 20h-04h).
+    $current = $Now.ToLocalTime().TimeOfDay
     if ($start -le $end) { return ($current -ge $start -and $current -lt $end) }
     return ($current -ge $start -or $current -lt $end)
+}
+
+# Cooldown de 5 min por alerta; entradas mais velhas que isto não influenciam
+# mais nenhuma decisão e são podadas — em host exposto o mapa cresceria sem
+# limite (uma chave por origem atacante, para sempre).
+$script:WufwNotifiedRetention = [TimeSpan]::FromMinutes(30)
+
+function Remove-WufwStaleNotifiedAlerts {
+    param([DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
+    if (-not $script:WufwNotifiedAlerts -or $script:WufwNotifiedAlerts.Count -eq 0) { return }
+    $cutoff = $Now - $script:WufwNotifiedRetention
+    foreach ($key in @($script:WufwNotifiedAlerts.Keys)) {
+        $stale = $true
+        try { $stale = ([DateTimeOffset]$script:WufwNotifiedAlerts[$key]) -lt $cutoff } catch { $stale = $true }
+        if ($stale) { [void]$script:WufwNotifiedAlerts.Remove($key) }
+    }
 }
 
 function Test-WufwShouldNotify {
@@ -42,6 +60,7 @@ function Test-WufwShouldNotify {
     $configKey = if ($type -eq 'newsource') { 'newExternalSource' } else { $type }
     if ($Config.notifications -and $Config.notifications.Contains($configKey) -and -not [bool]$Config.notifications[$configKey]) { return $false }
     if (Test-WufwInQuietHours -Config $Config -Now $Now) { return $false }
+    Remove-WufwStaleNotifiedAlerts -Now $Now
     $key = "$type|$($Alert.Source)"
     if ($script:WufwNotifiedAlerts.ContainsKey($key)) {
         $last = [DateTimeOffset]$script:WufwNotifiedAlerts[$key]
@@ -68,7 +87,7 @@ function Send-WufwToastNotification {
 }
 
 function Test-WufwAlertNotifications {
-    param($Alerts, $State = $null)
+    param($Alerts)
     $config = Get-WufwAlertConfig
     foreach ($alert in @($Alerts)) {
         if (Test-WufwShouldNotify -Alert $alert -Config $config) {

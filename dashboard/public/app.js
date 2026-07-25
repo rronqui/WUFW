@@ -86,8 +86,10 @@ function matchFilter(row, f) {
     if (nports.includes(rp)) return false;
   }
   if (f.proto) {
+    // O servidor entrega proto em maiúsculas ('TCP'); o filtro pode vir de um
+    // clique na linha (maiúsculo) ou digitado (minúsculo).
     const rp = String(row.proto || row.protocol || '').toLowerCase();
-    if (rp !== f.proto) return false;
+    if (rp !== String(f.proto).toLowerCase()) return false;
   }
   if (f.from) {
     const rs = String(row.src || row.from || row.key || '');
@@ -98,6 +100,66 @@ function matchFilter(row, f) {
     if (!rd.includes(f.to)) return false;
   }
   return true;
+}
+
+/* ---------------------------------------------------------------------------
+   DIÁLOGOS — FOCO
+   drawer e modal declaram aria-modal="true" mas nunca moviam o foco nem
+   isolavam o fundo: com leitor de tela ou só teclado, o Tab continuava
+   percorrendo a página atrás do diálogo.
+   --------------------------------------------------------------------------- */
+const FOCUSABLE_SELECTOR = [
+  'a[href]', 'button:not([disabled])', 'input:not([disabled])',
+  'select:not([disabled])', 'textarea:not([disabled])', '[tabindex]:not([tabindex="-1"])'
+].join(', ');
+
+function setShellInert(on) {
+  for (const el of document.querySelectorAll('.header, .context-bar, .panel-grid, .footer, .banner')) {
+    if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert');
+  }
+}
+
+function trapFocus(container) {
+  if (!container) return null;
+  const previous = document.activeElement;
+  const visible = () => Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR))
+    .filter(el => el.offsetWidth > 0 || el.offsetHeight > 0 || el === document.activeElement);
+  const onKey = (e) => {
+    if (e.key !== 'Tab') return;
+    const items = visible();
+    if (items.length === 0) { e.preventDefault(); container.focus(); return; }
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !container.contains(document.activeElement))) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !container.contains(document.activeElement))) {
+      e.preventDefault(); first.focus();
+    }
+  };
+  document.addEventListener('keydown', onKey, true);
+  // focus() em elemento ainda oculto é no-op silencioso: espera o x-show
+  // aplicar antes de mover o foco, em vez de depender da ordem do tick.
+  const focusFirst = (tries = 0) => {
+    if (container.offsetHeight === 0 && tries < 20) {
+      requestAnimationFrame(() => focusFirst(tries + 1));
+      return;
+    }
+    const items = visible();
+    (items[0] || container).focus();
+  };
+  requestAnimationFrame(() => focusFirst());
+  return () => {
+    document.removeEventListener('keydown', onKey, true);
+    // A linha que abriu o drawer pode ter sumido no re-render de 2s. Sem um
+    // destino alternativo o foco cai no body e o usuário de teclado recomeça
+    // do topo da página.
+    if (previous && document.contains(previous) && typeof previous.focus === 'function') {
+      previous.focus();
+      return;
+    }
+    const fallback = document.querySelector('#panel-traffic .tab-active') ||
+      document.querySelector('#panel-traffic') || document.body;
+    if (fallback && typeof fallback.focus === 'function') fallback.focus();
+  };
 }
 
 function mdInline(text) {
@@ -112,7 +174,6 @@ function mdInline(text) {
 /* ---------------------------------------------------------------------------
    ECHARTS THEME
    --------------------------------------------------------------------------- */
-const cs = getComputedStyle(document.documentElement);
 function echartsTheme() {
   const cs2 = getComputedStyle(document.documentElement);
   return {
@@ -140,6 +201,13 @@ function makeChart(el) {
   return c;
 }
 
+// Um gráfico sem dados novos mantinha os dados ANTIGOS desenhados: a tabela
+// dizia "nenhum evento na janela" e logo abaixo o gráfico exibia tráfego que
+// não existia mais. Em ferramenta de firewall isso é informação falsa.
+function clearChart(chart) {
+  if (chart && typeof chart.clear === 'function') { try { chart.clear(); } catch {} }
+}
+
 /* ---------------------------------------------------------------------------
    ALPINE STORES
    --------------------------------------------------------------------------- */
@@ -150,9 +218,8 @@ document.addEventListener('alpine:init', () => {
     mode: 'flows', selected: -1, detail: null, detailInfo: null,
     detailOpen: false,
     paused: false, dropsOnly: false, allowsOnly: false, showNoise: false,
-    window: 60, filterLabel: null, filterInput: null, capHit: false,
-    sparkline: [], lost: 0,
-    session: { total: 0, allowed: 0, dropped: 0, lost: 0 }
+    window: 60, filterInput: null, capHit: false,
+    sparkline: [], lost: 0, logAccessible: true
   });
   Alpine.store('status', {
     active: false, defaults: {}, logging: '', drift: null,
@@ -165,7 +232,28 @@ document.addEventListener('alpine:init', () => {
     proto: null, direction: null, action: null, app: null,
     timeRange: null, label: null
   });
+  // Erros de consulta por painel. Sem isto, uma falha de rede era engolida por
+  // catch{} e o painel exibia o estado vazio — o usuário concluía que não havia
+  // regras/logs/histórico quando na verdade a consulta falhou.
+  Alpine.store('api', { errors: { rules: null, audit: null, history: null, advisor: null, logs: null } });
 });
+
+/* ---------------------------------------------------------------------------
+   FETCH COM ERRO VISÍVEL
+   --------------------------------------------------------------------------- */
+async function apiGet(path, key) {
+  const errors = Alpine.store('api').errors;
+  try {
+    const res = await fetch(path);
+    if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + res.statusText);
+    const json = await res.json();
+    errors[key] = null;
+    return json;
+  } catch (e) {
+    errors[key] = e && e.message ? e.message : 'falha na consulta';
+    return null;
+  }
+}
 
 /* ---------------------------------------------------------------------------
    WEBSOCKET CONNECTION
@@ -274,6 +362,9 @@ function wsDispatch(msg) {
           ttlSeconds: d.ttlSeconds ?? d.ttl ?? 120,
           receivedAt: Date.now()
         };
+        // remaining é só exibição; ttlSeconds permanece o TTL original para a
+        // expiração ser calculada uma única vez, a partir de receivedAt.
+        normalized.remaining = normalized.ttlSeconds;
         const keyOf = (a) => a.id || [a.kind || '', a.source || '', a.text || ''].join('|');
         const key = keyOf(normalized);
         const existing = t.alerts.find(a => keyOf(a) === key);
@@ -403,12 +494,21 @@ function wufwApp() {
       }
       if (!this.browserSupported) return;
       wsConnect();
-      // Loading ends when first traffic message arrives
-      const unwatch = Alpine.effect(() => {
-        if (Alpine.store('traffic').summary) {
-          this.loading = false;
-          unwatch && unwatch();
-        }
+      // O skeleton sai no primeiro dado OU quando a conexão falha — antes ele
+      // só saía com tráfego, deixando quem não conseguia conectar preso no
+      // esqueleto para sempre. Alpine.release é o encerramento correto do
+      // efeito: chamar o runner de dentro dele é no-op (guarda de recursão).
+      const stop = Alpine.effect(() => {
+        const ready = Alpine.store('traffic').summary || Alpine.store('ws').reconnectIn > 0;
+        if (!ready) return;
+        this.loading = false;
+        queueMicrotask(() => { try { Alpine.release(stop); } catch {} });
+      });
+      // Abertura/fechamento de diálogo move o foco e isola o fundo.
+      this.$watch('showHelp', () => this.$nextTick(() => this.syncDialogFocus()));
+      Alpine.effect(() => {
+        void Alpine.store('traffic').detailOpen;
+        this.$nextTick(() => this.syncDialogFocus());
       });
       // Fetch rules and audit on load
       this.fetchRules();
@@ -417,14 +517,19 @@ function wufwApp() {
       this.fetchHistory();
       // Load advisor config
       this.fetchAdvisorConfig();
-      // Decrement alert TTLs
+      // Contagem regressiva dos alertas. Deriva de receivedAt em vez de
+      // decrementar ttlSeconds: decrementar fazia o filtro de expiração do
+      // wsDispatch comparar contra um TTL já reduzido e cortar os alertas na
+      // metade do tempo configurado.
       setInterval(() => {
         const alerts = Alpine.store('traffic').alerts;
+        const now = Date.now();
         for (let i = alerts.length - 1; i >= 0; i--) {
-          if (alerts[i].ttlSeconds != null) {
-            alerts[i].ttlSeconds = Math.max(0, alerts[i].ttlSeconds - 1);
-            if (alerts[i].ttlSeconds === 0) alerts.splice(i, 1);
-          }
+          const a = alerts[i];
+          if (a.ttlSeconds == null || a.receivedAt == null) continue;
+          const left = a.ttlSeconds - Math.floor((now - a.receivedAt) / 1000);
+          if (left <= 0) { alerts.splice(i, 1); continue; }
+          a.remaining = left;
         }
       }, 1000);
     },
@@ -442,19 +547,19 @@ function wufwApp() {
     },
 
     removeFilter(idx) {
+      // A ordem precisa espelhar filterChips: from, to, port, proto, action.
       const gf = Alpine.store('globalFilter');
       const keys = ['from', 'to', 'port', 'proto'];
       let ci = 0;
       for (const k of keys) {
         if (gf[k]) {
-          if (ci === idx) { gf[k] = null; break; }
+          if (ci === idx) { gf[k] = null; this.updateFilterLabel(); sendViewState(); return; }
           ci++;
         }
       }
-      if (ci <= idx) {
-        if (gf.action) { gf.action = null; }
-      }
+      if (ci === idx && gf.action) { gf.action = null; }
       this.updateFilterLabel();
+      sendViewState();
     },
 
     clearAllFilters() {
@@ -485,14 +590,37 @@ function wufwApp() {
       this.elevationDismissed = true;
     },
 
+    /* --- diálogos --------------------------------------------------------- */
+    _focusRelease: null,
+
+    syncDialogFocus() {
+      const anyOpen = Alpine.store('traffic').detailOpen || this.showHelp;
+      if (this._focusRelease) { this._focusRelease(); this._focusRelease = null; }
+      setShellInert(anyOpen);
+      if (!anyOpen) return;
+      const el = this.showHelp ? document.querySelector('.modal') : document.querySelector('.drawer');
+      this._focusRelease = trapFocus(el);
+    },
+
+    openHelp() { this.showHelp = true; },
+    closeHelp() { this.showHelp = false; },
+    closeDetail() { Alpine.store('traffic').detailOpen = false; },
+
     handleGlobalKey(e) {
       // Don't capture if in input
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
       const t = Alpine.store('traffic');
+      // Com um diálogo aberto, só Esc responde: antes 'd', 'p', '1'-'6' etc.
+      // alteravam a visão por trás do modal, sem o usuário ver o efeito.
+      if (this.showHelp || t.detailOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (this.showHelp) { this.closeHelp(); } else { this.closeDetail(); }
+        }
+        return;
+      }
       switch (e.key) {
         case 'Escape':
-          Alpine.store('traffic').detailOpen = false;
-          this.showHelp = false;
           break;
         case '1': case '2': case '3': case '4': case '5': case '6':
           e.preventDefault();
@@ -535,43 +663,42 @@ function wufwApp() {
           adjustWindowGlobal(-1);
           break;
         case '?':
-          this.showHelp = !this.showHelp;
+          this.openHelp();
           break;
       }
     },
 
     async fetchRules() {
-      try {
-        const res = await fetch('/api/rules');
-        const json = await res.json();
-        // The server returns a flat array, not wrapped in ok/data
-        Alpine.store('status').rules = Array.isArray(json) ? json : (json.data?.rules || []);
-      } catch {}
+      const json = await apiGet('/api/rules', 'rules');
+      if (json === null) return;
+      // The server returns a flat array, not wrapped in ok/data
+      Alpine.store('status').rules = Array.isArray(json) ? json : (json.data?.rules || []);
     },
 
     async fetchAudit() {
-      try {
-        const res = await fetch('/api/audit');
-        const json = await res.json();
-        Alpine.store('advisor').auditData = json.data || json;
-      } catch {}
+      const json = await apiGet('/api/audit', 'audit');
+      if (json === null) return;
+      Alpine.store('advisor').auditData = (json && json.data) || json;
     },
 
     async fetchHistory() {
-      try {
-        const range = Alpine.store('history').range;
-        const res = await fetch('/api/history?range=' + range);
-        const json = await res.json();
-        Alpine.store('history').data = normalizeHistoryPayload(json);
-      } catch {}
+      const range = Alpine.store('history').range;
+      const json = await apiGet('/api/history?range=' + range, 'history');
+      if (json === null) return;
+      Alpine.store('history').data = normalizeHistoryPayload(json);
     },
 
     async fetchAdvisorConfig() {
-      try {
-        const res = await fetch('/api/advisor/config');
-        const json = await res.json();
-        Alpine.store('advisor').config = json.data || json;
-      } catch {}
+      const json = await apiGet('/api/advisor/config', 'advisor');
+      if (json === null) return;
+      Alpine.store('advisor').config = (json && json.data) || json;
+    },
+
+    retryFailed() {
+      this.fetchRules();
+      this.fetchAudit();
+      this.fetchHistory();
+      this.fetchAdvisorConfig();
     },
 
     filterThisFlow() {
@@ -700,6 +827,21 @@ function wufwTrafficPanel() {
       return r;
     },
 
+    // Motivos reais da tela vazia. A dica era um texto fixo ("logging em 'low'")
+    // que o painel repetia mesmo com logging em medium — conselho errado. O
+    // servidor já calcula os pontos cegos; aqui só espelhamos a lógica da TUI.
+    get emptyReasons() {
+      const t = Alpine.store('traffic');
+      const spots = Array.isArray(t.blindSpots) ? t.blindSpots : [];
+      if (spots.length > 0) return spots.map(s => 'Possível causa: ' + s);
+      const gf = Alpine.store('globalFilter');
+      const filtered = t.filterInput || t.dropsOnly || t.allowsOnly ||
+        gf.action || gf.port || gf.proto || gf.from || gf.to;
+      if (filtered) return ['O filtro ativo pode estar restritivo demais.'];
+      if (t.paused) return ['Coleta pausada — retome para voltar a receber eventos.'];
+      return ['O log pode ter alguns segundos de atraso.'];
+    },
+
     sortBy(col) {
       if (this.sortCol === col) {
         this.sortDir = this.sortDir === 'asc' ? 'desc' : 'asc';
@@ -825,9 +967,9 @@ function wufwTrafficPanel() {
 
     renderSparkline() {
       const data = Alpine.store('traffic').sparkline;
-      if (!data || data.length === 0) return;
       if (!this.sparkChart) this.sparkChart = makeChart(this.$refs.sparklineChart);
       if (!this.sparkChart) return;
+      if (!data || data.length === 0) { clearChart(this.sparkChart); return; }
       this.sparkChart.setOption({
         ...echartsTheme(),
         grid: { top: 2, bottom: 2, left: 0, right: 0 },
@@ -847,19 +989,33 @@ function wufwTrafficPanel() {
     },
 
     renderAreaChart() {
-      const rows = this.filteredRows.slice(0, 20);
-      if (rows.length === 0) return;
+      const rows = this.filteredRows.slice(0, 10);
       if (!this.areaChart) this.areaChart = makeChart(this.$refs.trafficChart);
       if (!this.areaChart) return;
-      const labels = rows.map(r => this.rowLabel(r).substring(0, 30));
-      const allowData = rows.map(r => r.allowed ?? r.allow ?? 0);
-      const dropData = rows.map(r => r.dropped ?? r.drop ?? 0);
+      if (rows.length === 0) { clearChart(this.areaChart); return; }
+      // Barras horizontais: os rótulos são endereços longos. Em barras
+      // verticais eles saíam rotacionados, truncados e sobrepostos —
+      // duplicavam a tabela acima com legibilidade pior. O eixo Y acomoda o
+      // texto e o tooltip mostra o rótulo completo.
+      const full = rows.map(r => this.rowLabel(r));
+      const labels = full.map(l => (l.length > 34 ? l.slice(0, 33) + '…' : l)).reverse();
+      const allowData = rows.map(r => r.allowed ?? r.allow ?? 0).reverse();
+      const dropData = rows.map(r => r.dropped ?? r.drop ?? 0).reverse();
+      const fullRev = full.slice().reverse();
       this.areaChart.setOption({
         ...echartsTheme(),
-        tooltip: { trigger: 'axis', ...echartsTheme().tooltip },
-        grid: { top: 30, bottom: 30, left: 10, right: 10, containLabel: true },
-        xAxis: { type: 'category', data: labels, axisLabel: { rotate: 30, fontSize: 10 } },
-        yAxis: { type: 'value' },
+        tooltip: {
+          trigger: 'axis', axisPointer: { type: 'shadow' }, ...echartsTheme().tooltip,
+          formatter: (ps) => {
+            if (!ps || !ps.length) return '';
+            const head = esc(fullRev[ps[0].dataIndex] || '');
+            return head + '<br>' + ps.map(p => p.marker + ' ' + p.seriesName + ': <b>' + p.value + '</b>').join('<br>');
+          }
+        },
+        legend: { data: ['Allow', 'Drop'], ...echartsTheme().legend },
+        grid: { top: 30, bottom: 10, left: 8, right: 16, containLabel: true },
+        xAxis: { type: 'value' },
+        yAxis: { type: 'category', data: labels, axisLabel: { fontSize: 10 } },
         series: [
           { name: 'Allow', type: 'bar', stack: 'total', data: allowData, itemStyle: { color: '#22c55e' } },
           { name: 'Drop', type: 'bar', stack: 'total', data: dropData, itemStyle: { color: '#ef4444' } }
@@ -869,9 +1025,9 @@ function wufwTrafficPanel() {
 
     renderTreemap() {
       const rows = this.filteredRows;
-      if (rows.length === 0) return;
       if (!this.treemapChart) this.treemapChart = makeChart(this.$refs.treemapChart);
       if (!this.treemapChart) return;
+      if (rows.length === 0) { clearChart(this.treemapChart); return; }
       const data = rows.map(r => {
         const total = r.total || 0;
         const ratio = r.ratio ?? ((r.dropped ?? r.drop ?? 0) / Math.max(total, 1));
@@ -898,9 +1054,9 @@ function wufwTrafficPanel() {
 
     renderDonut() {
       const rows = this.filteredRows;
-      if (rows.length === 0) return;
       if (!this.donutChart) this.donutChart = makeChart(this.$refs.donutChart);
       if (!this.donutChart) return;
+      if (rows.length === 0) { clearChart(this.donutChart); return; }
       const data = rows.map(r => ({ name: r.proto || r.protocol || '?', value: r.total || 0 }));
       this.donutChart.setOption({
         ...echartsTheme(),
@@ -916,10 +1072,10 @@ function wufwTrafficPanel() {
     },
 
     renderSankey() {
-      const rows = (Alpine.store('traffic').summary?.topFlows || []).slice(0, 10);
-      if (rows.length === 0) return;
+      const rows = (Alpine.store('traffic').summary?.topFlows || []).slice(0, 8);
       if (!this.sankeyChart) this.sankeyChart = makeChart(this.$refs.sankeyChart);
       if (!this.sankeyChart) return;
+      if (rows.length === 0) { clearChart(this.sankeyChart); return; }
       const nodes = new Set();
       const links = [];
       rows.forEach(r => {
@@ -1078,21 +1234,29 @@ function wufwHistoryPanel() {
     },
 
     get historyData() { return Alpine.store('history').data; },
+    get hasData() {
+      const p = this.historyData;
+      return !!(p && Array.isArray(p.buckets) && p.buckets.length > 0);
+    },
+    get error() { return Alpine.store('api').errors.history; },
 
     async setRange(r) {
       this.range = r;
       Alpine.store('history').range = r;
-      try {
-        const res = await fetch('/api/history?range=' + r);
-        const json = await res.json();
-        Alpine.store('history').data = normalizeHistoryPayload(json);
-      } catch {}
+      const json = await apiGet('/api/history?range=' + r, 'history');
+      if (json === null) return;
+      Alpine.store('history').data = normalizeHistoryPayload(json);
     },
 
     renderHistory() {
       const payload = this.historyData || {};
       const data = Array.isArray(payload) ? payload : (payload.buckets || []);
-      if (!data || data.length === 0) return;
+      if (!data || data.length === 0) {
+        // Trocar de faixa para uma sem dados deixava os gráficos da faixa
+        // anterior na tela, rotulados com o novo período.
+        [this.timelineChart, this.heatmapChart, this.topSourcesChart, this.topPortsChart].forEach(clearChart);
+        return;
+      }
       this.renderTimeline(data);
       this.renderHeatmap(data);
       this.renderTopSources(payload);
@@ -1152,7 +1316,7 @@ function wufwHistoryPanel() {
     renderTopSources(payload) {
       if (!this.topSourcesChart) return;
       const src = (payload && payload.topSources) || [];
-      if (src.length === 0) return;
+      if (src.length === 0) { clearChart(this.topSourcesChart); return; }
       const labels = src.slice(0, 15).map(s => s.key || '?').reverse();
       const vals = src.slice(0, 15).map(s => s.total || 0).reverse();
       this.topSourcesChart.setOption({
@@ -1168,7 +1332,7 @@ function wufwHistoryPanel() {
     renderTopPorts(payload) {
       if (!this.topPortsChart) return;
       const ports = (payload && payload.topPorts) || [];
-      if (ports.length === 0) return;
+      if (ports.length === 0) { clearChart(this.topPortsChart); return; }
       const labels = ports.slice(0, 15).map(p => p.port || '?').reverse();
       const vals = ports.slice(0, 15).map(p => p.total || 0).reverse();
       this.topPortsChart.setOption({
@@ -1193,8 +1357,8 @@ function wufwRulesPanel() {
     toggleRule(i) {
       this.expandedRule = this.expandedRule === i ? null : i;
     },
-    formatRemaining(sec) {
-      return ago(sec);
+    formatExpiry(iso) {
+      return iso ? 'expira ' + fmtDate(iso) : '';
     }
   };
 }
@@ -1293,21 +1457,21 @@ function wufwLogsPanel() {
       return this.entries.slice(start, start + this.perPage);
     },
 
+    get error() { return Alpine.store('api').errors.logs; },
+
     async loadLogs() {
-      try {
-        const params = new URLSearchParams();
-        params.set('lines', '500');
-        if (this.drops) params.set('drops', 'true');
-        if (this.allows) params.set('allows', 'true');
-        if (this.portFilter) params.set('port', this.portFilter);
-        if (this.protoFilter) params.set('proto', this.protoFilter);
-        if (this.fromFilter) params.set('from', this.fromFilter);
-        const res = await fetch('/api/logs?' + params.toString());
-        const json = await res.json();
-        this.entries = Array.isArray(json) ? json : (json.data?.entries || []);
-        this.page = 1;
-        this.$nextTick(() => this.renderHistogram());
-      } catch {}
+      const params = new URLSearchParams();
+      params.set('lines', '500');
+      if (this.drops) params.set('drops', 'true');
+      if (this.allows) params.set('allows', 'true');
+      if (this.portFilter) params.set('port', this.portFilter);
+      if (this.protoFilter) params.set('proto', this.protoFilter);
+      if (this.fromFilter) params.set('from', this.fromFilter);
+      const json = await apiGet('/api/logs?' + params.toString(), 'logs');
+      if (json === null) return;
+      this.entries = Array.isArray(json) ? json : (json.data?.entries || []);
+      this.page = 1;
+      this.$nextTick(() => this.renderHistogram());
     },
 
     formatLogTime(ts) {
@@ -1315,7 +1479,8 @@ function wufwLogsPanel() {
     },
 
     renderHistogram() {
-      if (!this.histChart || this.entries.length === 0) return;
+      if (!this.histChart) return;
+      if (this.entries.length === 0) { clearChart(this.histChart); return; }
       // Aggregate by minute
       const counts = {};
       this.entries.forEach(e => {
@@ -1378,10 +1543,3 @@ function adjustWindowGlobal(dir) {
   t.window = steps[idx];
   sendViewState();
 }
-
-/* ---------------------------------------------------------------------------
-   INIT
-   --------------------------------------------------------------------------- */
-document.addEventListener('DOMContentLoaded', () => {
-  // Defer Alpine init — it auto-inits via defer on the script tag
-});

@@ -38,6 +38,10 @@ function Get-WufwHistory {
     $now = [DateTimeOffset]::UtcNow
     $days = switch ($Range) { '24h' { 1 } '7d' { 7 } '30d' { 30 } default { 1 } }
     $start = $now.AddDays(-$days)
+    # Os arquivos são nomeados pela data UTC. Comparar contra $start.Date
+    # (DateTime sem Kind) fazia o PowerShell reinterpretá-lo no fuso local: em
+    # UTC-3 o arquivo do primeiro dia da faixa era sempre descartado inteiro.
+    $startDay = [DateTimeOffset]::new($start.UtcDateTime.Date, [TimeSpan]::Zero)
     $raw = New-Object System.Collections.ArrayList
 
     foreach ($file in @(Get-ChildItem -LiteralPath $script:HistoryDir -Filter '*.jsonl' -ErrorAction SilentlyContinue | Sort-Object Name)) {
@@ -45,7 +49,7 @@ function Get-WufwHistory {
             $fileDay = [DateTime]::ParseExact($file.BaseName, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
             $fileDate = [DateTimeOffset]::new($fileDay, [TimeSpan]::Zero)
         } catch { continue }
-        if ($fileDate -lt $start.Date) { continue }
+        if ($fileDate -lt $startDay) { continue }
         foreach ($line in @(Get-Content -LiteralPath $file.FullName -Encoding UTF8 -ErrorAction SilentlyContinue)) {
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
             try {

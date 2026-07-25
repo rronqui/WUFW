@@ -128,8 +128,11 @@ function Get-WufwAdvisorMaskedKey {
     #>
     $config = Get-WufwAdvisorConfig
     if (-not $config -or -not $config.keyEncrypted) { return $null }
-    $key = Get-WufwAdvisorDecryptedKey
-    if ($key.Length -le 7) { return '****' }
+    # DPAPI CurrentUser: decifrar falha se o advisor.json veio de outro usuário
+    # ou máquina. Isso não pode derrubar 'advisor show' nem /api/advisor/config.
+    $key = $null
+    try { $key = Get-WufwAdvisorDecryptedKey } catch { return '**** (indecifrável para este usuário)' }
+    if ([string]::IsNullOrEmpty($key) -or $key.Length -le 7) { return '****' }
     return $key.Substring(0, [Math]::Min(7, $key.Length)) + '****'
 }
 
@@ -245,22 +248,22 @@ function Invoke-WufwAdvisor {
     .PARAMETER AiKey
         Chave de API (opcional; se omitido, tenta decifrar de advisor.json).
     #>
-    param([string]$Message, [string]$AiEndpoint = $null, [string]$AiKey = $null)
+    param([string]$Message, [string]$AiEndpoint = $null, [string]$AiKey = $null, [string]$AiModel = $null)
 
     # Se AiEndpoint não foi passado, tenta advisor.json
-    if (-not $AiEndpoint) {
-        $config = $null
-        try { $config = Get-WufwAdvisorConfig } catch { }
-        if ($config) {
-            $AiEndpoint = $config.endpoint
-            try { $AiKey = Get-WufwAdvisorDecryptedKey } catch { $AiKey = $null }
-        }
+    $config = $null
+    try { $config = Get-WufwAdvisorConfig } catch { }
+    if (-not $AiEndpoint -and $config) {
+        $AiEndpoint = $config.endpoint
+        try { $AiKey = Get-WufwAdvisorDecryptedKey } catch { $AiKey = $null }
     }
+    # O modelo persistido vale mesmo quando o endpoint veio de --ai-endpoint.
+    if (-not $AiModel -and $config -and $config.model) { $AiModel = "$($config.model)" }
 
     # Camada 2: LLM (se configurado)
     if ($AiEndpoint) {
         try {
-            $result = Invoke-WufwAdvisorLlm -Message $Message -Endpoint $AiEndpoint -Key $AiKey
+            $result = Invoke-WufwAdvisorLlm -Message $Message -Endpoint $AiEndpoint -Key $AiKey -Model $AiModel
             if ($result) { return $result }
         } catch { }
         # Fallback para expert system
@@ -278,11 +281,13 @@ function Invoke-WufwAdvisorExpert {
     param([string]$Message)
     $msg = $Message.ToLowerInvariant()
 
-    # Classificação por regex (10 intenções, ordem importa)
+    # Classificação por regex (10 intenções, ordem importa).
+    # suggest-rules vem ANTES de traffic-overview: o padrão amplo 'o que' de
+    # traffic-overview capturava "o que abrir" e tornava a intenção inalcançável.
     $intent = if ($msg -match 'por\s+que.*bloquead|why.*block|motivo.*drop') { 'explain-block' }
         elseif ($msg -match 'segur|audit|vulnerab|risco|secure|safe') { 'security-audit' }
-        elseif ($msg -match 'entrando|tráfego|traffic|drops|bloqueios|o que') { 'traffic-overview' }
         elseif ($msg -match 'sugest|recomend|o que abrir|suggest|recommend') { 'suggest-rules' }
+        elseif ($msg -match 'entrando|tráfego|traffic|drops|bloqueios|o que') { 'traffic-overview' }
         elseif ($msg -match 'qual regra|which rule|match') { 'find-rule' }
         elseif ($msg -match 'relat[óo]rio|report|exportar') { 'generate-report' }
         elseif ($msg -match 'como\s+fa[çc]o|comando\s+para|how\s+to|command|abro|abrir|libero|liberar') { 'how-to' }
@@ -549,7 +554,7 @@ function Invoke-WufwAdvisorLlm {
         Envia a mensagem com system prompt contextualizado e valida a resposta.
         Rate-limited a 10 chamadas/minuto. Fallback retorna $null.
     #>
-    param([string]$Message, [string]$Endpoint, [string]$Key = $null)
+    param([string]$Message, [string]$Endpoint, [string]$Key = $null, [string]$Model = $null)
 
     # Rate limiting: max 10 chamadas/minuto
     $now = [DateTimeOffset]::UtcNow
@@ -610,10 +615,14 @@ REGRAS DE SEGURANCA:
         temperature = 0.3
         max_tokens  = 1024
     }
+    # 'model' é obrigatório na API OpenAI-compatible: sem ele o servidor responde
+    # 400 e o consultor caía silenciosamente para o modo offline.
+    if ($Model) { $body['model'] = $Model }
     $headers = @{ 'Content-Type' = 'application/json' }
     if ($Key) { $headers['Authorization'] = "Bearer $Key" }
+    $uri = "$("$Endpoint".TrimEnd('/'))/chat/completions"
     try {
-        $response = Invoke-RestMethod -Uri "$Endpoint/chat/completions" -Method Post -Headers $headers `
+        $response = Invoke-RestMethod -Uri $uri -Method Post -Headers $headers `
             -Body ($body | ConvertTo-Json -Depth 6) -TimeoutSec 15 -ErrorAction Stop
         $responseText = "$($response.choices[0].message.content)"
         if ([string]::IsNullOrWhiteSpace($responseText)) { return $null }

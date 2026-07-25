@@ -95,6 +95,9 @@ function New-WufwDashboardShared {
         _sparkBuffer  = [Collections.Generic.List[int]]::new()
         _lastContext  = $null
         _lastBlind    = $null
+        _histAccum    = [Collections.Generic.List[object]]::new()
+        _histLastFlush = $null
+        _histDay      = $null
     })
 }
 
@@ -161,6 +164,33 @@ function ConvertTo-WufwDashboardRows {
     return @(foreach ($r in @($Rows)) { ConvertTo-WufwDashboardRow $r })
 }
 
+function ConvertTo-WufwDashboardTemporary {
+    <#
+    .SYNOPSIS
+        Lista as regras temporarias no contrato do frontend (id/expiresAt/remainingSeconds).
+    #>
+    param($State, [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
+    $out = @()
+    if (-not $State -or -not $State.rules) { return $out }
+    foreach ($r in @($State.rules)) {
+        $exp = "$($r.expiresAt)"
+        if (-not $exp) { continue }
+        $remaining = $null
+        try {
+            $at = [DateTimeOffset]::Parse($exp, [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::RoundtripKind)
+            $remaining = [int][Math]::Max(0, [Math]::Floor(($at - $Now).TotalSeconds))
+        } catch { $remaining = $null }
+        $out += [ordered]@{
+            id               = "$($r.id)"
+            expiresAt        = $exp
+            remainingSeconds = $remaining
+            text             = $(try { ConvertTo-WufwRuleString $r } catch { '' })
+        }
+    }
+    return $out
+}
+
 function New-WufwWsTrafficMessage {
     <#
     .SYNOPSIS
@@ -191,6 +221,12 @@ function New-WufwWsTrafficMessage {
     $rate = if ($EffectiveSeconds -gt 0) { [Math]::Round($total / $EffectiveSeconds, 2) } else { 0 }
     $dropRate = if ($EffectiveSeconds -gt 0) { [Math]::Round($dropped / $EffectiveSeconds, 2) } else { 0 }
 
+    # Idade do último evento: sem isso o badge "há Ns" do painel nunca aparece.
+    $lastEventAge = $null
+    if ($Summary.LastTime) {
+        try { $lastEventAge = [int][Math]::Max(0, ((Get-Date) - [datetime]$Summary.LastTime).TotalSeconds) } catch { $lastEventAge = $null }
+    }
+
     $data = [ordered]@{
         total      = $total
         allow      = $allowed
@@ -210,6 +246,7 @@ function New-WufwWsTrafficMessage {
         flowCount  = [int]$Summary.FlowCount
         otherFlows = [int]$Summary.OtherFlows
         noPortCount = [int]$Summary.NoPortCount
+        lastEventAge = $lastEventAge
         sparkline  = @($Sparkline)
     }
 
@@ -279,13 +316,17 @@ function Receive-WufwWsClients {
             $result = $client.RecvTask.Result
             if ($result.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close -or
                 $client.Socket.State -ne [System.Net.WebSockets.WebSocketState]::Open) {
+                $cts = $null
                 try {
-                    $client.Socket.CloseAsync(
+                    $cts = [System.Threading.CancellationTokenSource]::new($script:WufwWsSendTimeoutMs)
+                    [void]$client.Socket.CloseAsync(
                         [System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure,
                         '',
-                        [System.Threading.CancellationToken]::None
+                        $cts.Token
                     ).GetAwaiter().GetResult()
-                } catch { }
+                }
+                catch { try { $client.Socket.Abort() } catch { } }
+                finally { if ($cts) { $cts.Dispose() } }
                 [void]$Shared.Clients.Remove($client.Id)
                 continue
             }
@@ -315,6 +356,11 @@ function Receive-WufwWsClients {
     }
 }
 
+# O loop do servidor é único: um send bloqueante contra um cliente que parou de
+# drenar o socket (aba congelada, TCP window cheia) travaria HTTP, WS e coletor
+# para sempre. Todo envio tem prazo; ao estourar, o socket é abortado.
+$script:WufwWsSendTimeoutMs = 5000
+
 function Send-WufwWsMessage {
     <#
     .SYNOPSIS
@@ -325,16 +371,19 @@ function Send-WufwWsMessage {
         String JSON a enviar.
     #>
     param($Client, [string]$Message)
+    if ($Client.Socket.State -ne [System.Net.WebSockets.WebSocketState]::Open) { return }
+    $cts = $null
     try {
-        if ($Client.Socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
-            $bytes = [Text.Encoding]::UTF8.GetBytes($Message)
-            $segment = [ArraySegment[byte]]::new($bytes)
-            $Client.Socket.SendAsync($segment, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
-        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Message)
+        $segment = [ArraySegment[byte]]::new($bytes)
+        $cts = [System.Threading.CancellationTokenSource]::new($script:WufwWsSendTimeoutMs)
+        [void]$Client.Socket.SendAsync($segment, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cts.Token).GetAwaiter().GetResult()
     }
     catch {
-        # Cliente desconectado — sera removido no proximo tick
+        # Cliente desconectado ou travado — aborta e deixa o proximo tick remover
+        try { $Client.Socket.Abort() } catch { }
     }
+    finally { if ($cts) { $cts.Dispose() } }
 }
 
 function Send-WufwWsBroadcast {
@@ -349,16 +398,22 @@ function Send-WufwWsBroadcast {
     param($Shared, [string]$Message)
     $dead = @()
     $clients = @($Shared.Clients.Clone().Values)  # snapshot para iteracao segura
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Message)
     foreach ($client in $clients) {
+        $cts = $null
         try {
             if ($client.Socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
-                $bytes = [Text.Encoding]::UTF8.GetBytes($Message)
                 $segment = [ArraySegment[byte]]::new($bytes)
-                $client.Socket.SendAsync($segment, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+                $cts = [System.Threading.CancellationTokenSource]::new($script:WufwWsSendTimeoutMs)
+                [void]$client.Socket.SendAsync($segment, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cts.Token).GetAwaiter().GetResult()
             }
             else { $dead += $client }
         }
-        catch { $dead += $client }
+        catch {
+            try { $client.Socket.Abort() } catch { }
+            $dead += $client
+        }
+        finally { if ($cts) { $cts.Dispose() } }
     }
     foreach ($d in $dead) {
         try { [void]$Shared.Clients.Remove($d.Id) } catch { }
@@ -421,6 +476,11 @@ function Invoke-WufwWsHandleMessage {
                 try {
                     $row = $msg.row
                     if ($row) {
+                        $dirPath = switch ("$($row.dir)".ToUpperInvariant()) {
+                            'OUT'  { 'SEND' }
+                            'SEND' { 'SEND' }
+                            default { 'RECEIVE' }
+                        }
                         # Contadores da linha selecionada (frontend envia total/allowed/dropped)
                         $detail.data.total = [int]$(if ($null -ne $row.total) { $row.total } else { 0 })
                         $detail.data.allowed = [int]$(
@@ -445,18 +505,13 @@ function Invoke-WufwWsHandleMessage {
                         }
                         if (Get-Command -Name 'Find-WufwMatchingDeclaredRule' -ErrorAction SilentlyContinue) {
                             $state = Get-WufwState
-                            $path = switch ("$($row.dir)".ToUpperInvariant()) {
-                                'OUT' { 'SEND' }
-                                'SEND' { 'SEND' }
-                                default { 'RECEIVE' }
-                            }
                             $entry = [pscustomobject]@{
                                 SrcIp       = "$($row.src)"
                                 DstIp       = "$($row.dst)"
                                 DstPort     = "$($row.port)"
                                 SrcPort     = "$($row.srcPort)"
                                 Protocol    = "$($row.proto)"
-                                Path        = $path
+                                Path        = $dirPath
                                 Action      = "$($row.action)"
                                 Application = "$($row.app)"
                             }
@@ -472,12 +527,14 @@ function Invoke-WufwWsHandleMessage {
                             if (Get-Command -Name 'ConvertTo-WufwFlowRuleText' -ErrorAction SilentlyContinue) {
                                 $suggest = ConvertTo-WufwFlowRuleText ([pscustomobject]@{
                                     Src = $row.src; Dst = $row.dst; Port = $row.port
-                                    Proto = $row.proto; Dir = $(if ($path -eq 'SEND') { 'OUT' } else { 'IN' })
+                                    Proto = $row.proto; Dir = $(if ($dirPath -eq 'SEND') { 'OUT' } else { 'IN' })
                                 })
                             }
                             if ($suggest) { $detail.data.suggestedRule = $suggest }
                         }
-                        if (Get-Command -Name 'Get-WufwListeningProcess' -ErrorAction SilentlyContinue) {
+                        # Só faz sentido para entrada: em saída, a porta é remota e
+                        # um listener local homônimo seria correlação falsa.
+                        if ($dirPath -ne 'SEND' -and (Get-Command -Name 'Get-WufwListeningProcess' -ErrorAction SilentlyContinue)) {
                             $lp = Get-WufwListeningProcess -Port "$($row.port)" -Proto "$($row.proto)"
                             if ($lp) {
                                 # Frontend espera string legível no drawer
@@ -600,14 +657,7 @@ function Invoke-WufwDashboardRoute {
 
                 $stateData = $Shared.State
                 if ($stateData) {
-                    $tmpRules = @()
-                    if ($stateData.rules) {
-                        foreach ($r in $stateData.rules) {
-                            $exp = $null
-                            try { $exp = "$($r.expiresAt)" } catch { }
-                            if ($exp) { $tmpRules += [ordered]@{ id = "$($r.id)"; expiresAt = $exp } }
-                        }
-                    }
+                    $tmpRules = @(ConvertTo-WufwDashboardTemporary -State $stateData)
                     $shaped = [ordered]@{
                         active     = [bool]$stateData.enabled
                         defaults   = $stateData.defaults
@@ -736,12 +786,22 @@ function Invoke-WufwDashboardRoute {
                         $idx++
                         $ruleStr = ''
                         try { $ruleStr = ConvertTo-WufwRuleString $r } catch { $ruleStr = "$r" }
+                        # O painel expande cada regra: sem estes campos o detalhe
+                        # exibiria 'any' para tudo, escondendo o escopo real.
                         $rules += [ordered]@{
                             index = $idx
                             id    = "$($r.id)"
                             text  = $ruleStr
                             action = "$($r.action)"
                             direction = "$($r.direction)"
+                            protocol = $(if ($r.proto) { "$($r.proto)" } else { 'any' })
+                            port     = $(if ($r.toPort) { "$($r.toPort)" } else { 'any' })
+                            fromPort = $(if ($r.fromPort) { "$($r.fromPort)" } else { $null })
+                            from     = $(if ($r.from) { "$($r.from)" } else { 'any' })
+                            to       = $(if ($r.to) { "$($r.to)" } else { 'any' })
+                            profile  = $(if ($r.profile) { "$($r.profile)" } else { 'any' })
+                            app      = $(if ($r.app) { "$($r.app)" } else { $null })
+                            expiresAt = $(if ($r.expiresAt) { "$($r.expiresAt)" } else { $null })
                         }
                     }
                 }
@@ -749,11 +809,27 @@ function Invoke-WufwDashboardRoute {
             }
             elseif ($path -eq '/api/doctor') {
                 if ($method -ne 'GET') { $response.StatusCode = 405; return }
-                $oldResult = $script:ResultData
+                # Invoke-WufwDoctor é um comando de CLI: escreve o relatório no
+                # console, arma RequestedExitCode=3 quando há erro e empilha
+                # avisos globais. Nada disso pode vazar de um request HTTP para
+                # o processo do dashboard (o exit code sobreviveria ao Ctrl+C).
+                $oldResult   = $script:ResultData
+                $oldExitCode = $script:RequestedExitCode
+                $oldQuiet    = $script:Opt.Quiet
+                $oldWarnings = @($script:Warnings.ToArray())
+                $data = $null
                 try {
+                    $script:Opt.Quiet = $true
                     Invoke-WufwDoctor
                     $data = $script:ResultData
-                } finally { $script:ResultData = $oldResult }
+                }
+                finally {
+                    $script:ResultData        = $oldResult
+                    $script:RequestedExitCode = $oldExitCode
+                    $script:Opt.Quiet         = $oldQuiet
+                    $script:Warnings.Clear()
+                    foreach ($w in $oldWarnings) { [void]$script:Warnings.Add($w) }
+                }
                 Send-WufwJsonResponse $response ($data | ConvertTo-Json -Depth 10 -Compress)
             }
             elseif ($path -eq '/api/audit') {
@@ -821,7 +897,8 @@ function Invoke-WufwDashboardRoute {
                 if ($method -ne 'GET') { $response.StatusCode = 405; return }
                 $lines = 200
                 $qs = $request.Url.Query
-                if ($qs -match '[?&]lines=(\d+)') { $lines = [Math]::Min([int]$Matches[1], 5000) }
+                # [int] em '99999999999' lançaria e derrubaria o request em 500.
+                if ($qs -match '[?&]lines=(\d{1,9})') { $lines = [Math]::Max(1, [Math]::Min([int]$Matches[1], 5000)) }
                 $wantDrops = $qs -match '[?&]drops=true'
                 $wantAllows = $qs -match '[?&]allows=true'
                 $portFilter = $null; $protoFilter = $null; $fromFilter = $null
@@ -835,10 +912,8 @@ function Invoke-WufwDashboardRoute {
                     if ($Shared.Buffer -and $Shared.Buffer.Count -gt 0) {
                         $source = @($Shared.Buffer)
                     }
-                    elseif (Get-Command -Name 'New-WufwTrafficReader' -ErrorAction SilentlyContinue) {
-                        $filter = @{ Source = 'file' }
-                        $reader = New-WufwTrafficReader -Filter $filter -FromEnd:$false
-                        $source = @(Read-WufwTrafficEntries $reader)
+                    else {
+                        $source = @(Read-WufwDashboardLogTail)
                     }
                     if ($wantDrops) { $source = @($source | Where-Object { $_.Action -eq 'DROP' }) }
                     if ($wantAllows) { $source = @($source | Where-Object { $_.Action -eq 'ALLOW' }) }
@@ -862,6 +937,7 @@ function Invoke-WufwDashboardRoute {
                             dst    = "$($e.DstIp)"
                             dstPort = "$($e.DstPort)"
                             dir    = "$($e.Path)"
+                            size   = "$($e.Size)"
                             app    = "$($e.Application)"
                         }
                     })
@@ -998,6 +1074,28 @@ function Send-WufwJsonResponse {
     $bytes = [Text.Encoding]::UTF8.GetBytes($Json)
     $Response.ContentLength64 = $bytes.Length
     $Response.OutputStream.Write($bytes, 0, $bytes.Length)
+}
+
+function Read-WufwDashboardLogTail {
+    <#
+    .SYNOPSIS
+        Lê apenas a cauda do(s) arquivo(s) de log do firewall.
+    .DESCRIPTION
+        Fallback do /api/logs quando a janela em memória está vazia. Criar um
+        reader com -FromEnd:$false relia o pfirewall.log INTEIRO, de forma
+        síncrona, dentro do loop único do servidor — a cada request e a cada
+        mudança de filtro no painel. Aqui o offset é recuado no máximo
+        $MaxBytes a partir do fim; a primeira linha pode sair cortada e é
+        descartada por ConvertFrom-WufwLogLine.
+    #>
+    param([int]$MaxBytes = 524288)
+    if (-not (Get-Command -Name 'New-WufwTrafficReader' -ErrorAction SilentlyContinue)) { return @() }
+    $reader = New-WufwTrafficReader -Filter @{ Source = 'file' } -FromEnd:$true
+    foreach ($sub in @($reader.Readers)) {
+        if ($null -eq $sub) { continue }
+        $sub.Offset = [Math]::Max(0L, [int64]$sub.Offset - $MaxBytes)
+    }
+    return @(Read-WufwTrafficEntries $reader)
 }
 
 function Read-WufwRequestBody {
@@ -1213,17 +1311,48 @@ function Invoke-WufwDashboardTick {
     [void]$sparkBuffer.Add(@($newEntries).Count)
     if ($sparkBuffer.Count -gt 40) { $sparkBuffer.RemoveAt(0) }
 
-    # History tick
-    try {
-        if (Get-Command -Name 'Add-WufwHistoryTick' -ErrorAction SilentlyContinue) {
-            Add-WufwHistoryTick -Summary $summary -Alerts $alerts -Now $now
-        }
-    } catch { }
+    # History: acumula os eventos e grava UMA linha por minuto, com o delta do
+    # período — não o total da janela deslizante.
+    #  - delta: Get-WufwHistory soma as linhas para montar os buckets de 7d/30d;
+    #    gravar o total da janela (que reconta os mesmos eventos a cada 2s)
+    #    inflaria os números históricos em ~janela/intervalo vezes.
+    #  - 1/minuto: a 2s seriam ~43k linhas/dia; /api/history?range=30d faz
+    #    ConvertFrom-Json linha a linha no loop único do servidor e devolveria
+    #    ~1,3M pontos ao browser.
+    $histAccum = $Shared['_histAccum']
+    if ($null -eq $histAccum) {
+        $histAccum = [Collections.Generic.List[object]]::new()
+        $Shared['_histAccum'] = $histAccum
+    }
+    foreach ($e in $newEntries) {
+        if ($histAccum.Count -ge $bufferCap) { break }
+        [void]$histAccum.Add($e)
+    }
+    if ($null -eq $Shared['_histLastFlush']) { $Shared['_histLastFlush'] = $now }
+    if (($now - [DateTimeOffset]$Shared['_histLastFlush']).TotalSeconds -ge 60) {
+        try {
+            if (Get-Command -Name 'Add-WufwHistoryTick' -ErrorAction SilentlyContinue) {
+                $deltaSummary = Get-WufwLogSummary -Entries @($histAccum) -Top 10 -IncludeNoise:$true
+                Add-WufwHistoryTick -Summary $deltaSummary -Alerts $alerts -Now $now
+            }
+            # Rotação também em execução longa; sem isto só o start do processo
+            # apagava arquivos vencidos.
+            $day = $now.UtcDateTime.Date
+            if ($Shared['_histDay'] -ne $day) {
+                $Shared['_histDay'] = $day
+                if (Get-Command -Name 'Remove-WufwHistoryOld' -ErrorAction SilentlyContinue) {
+                    Remove-WufwHistoryOld -KeepDays 30
+                }
+            }
+        } catch { }
+        $histAccum.Clear()
+        $Shared['_histLastFlush'] = $now
+    }
 
     # Notifications (toast)
     try {
         if ($alerts.Count -gt 0 -and (Get-Command -Name 'Test-WufwAlertNotifications' -ErrorAction SilentlyContinue)) {
-            Test-WufwAlertNotifications -Alerts $alerts -State $state
+            Test-WufwAlertNotifications -Alerts $alerts
         }
     } catch { }
 
@@ -1241,14 +1370,7 @@ function Invoke-WufwDashboardTick {
                 $drift = [bool](Test-WufwDrift -State $state)
             }
         } catch { $drift = $null }
-        $tmpRules = @()
-        if ($state.rules) {
-            foreach ($r in $state.rules) {
-                $exp = $null
-                try { $exp = "$($r.expiresAt)" } catch { }
-                if ($exp) { $tmpRules += [ordered]@{ id = "$($r.id)"; expiresAt = $exp } }
-            }
-        }
+        $tmpRules = @(ConvertTo-WufwDashboardTemporary -State $state -Now $now)
         $stateMsg = [ordered]@{
             type = 'state'
             ts   = ($now.ToString('o'))
@@ -1439,11 +1561,16 @@ function Start-WufwDashboard {
         try { $listener.Close() } catch { }
 
         foreach ($client in @($shared.Clients.Values)) {
+             $cts = $null
              try {
                  if ($client.Socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
-                     $client.Socket.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'Servidor encerrando', [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+                     # Sem prazo, um cliente travado impediria o encerramento.
+                     $cts = [System.Threading.CancellationTokenSource]::new($script:WufwWsSendTimeoutMs)
+                     [void]$client.Socket.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'Servidor encerrando', $cts.Token).GetAwaiter().GetResult()
                  }
-             } catch { }
+             }
+             catch { try { $client.Socket.Abort() } catch { } }
+             finally { if ($cts) { $cts.Dispose() } }
          }
          $shared.Clients.Clear()
 
