@@ -947,10 +947,11 @@ function wufwAlertsPanel() {
   return {
     get alerts() { return Alpine.store('traffic').alerts; },
     alertIcon(kind) {
-      switch (kind) {
+      switch ((kind || '').toString().toLowerCase()) {
         case 'portscan': return '\u{1F6A8}';
         case 'bruteforce': return '\u{1F512}';
-        case 'newExternalSource': return '\u{1F310}';
+        case 'newsource':
+        case 'newexternalsource': return '\u{1F310}';
         default: return '\u{26A0}\u{FE0F}';
       }
     }

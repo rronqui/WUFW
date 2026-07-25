@@ -98,6 +98,67 @@ function New-WufwDashboardShared {
     })
 }
 
+function ConvertTo-WufwDashboardRow {
+    <#
+    .SYNOPSIS
+        Normaliza uma linha de Get-WufwLogSummary para o contrato lowercase do frontend.
+    #>
+    param($Row)
+    if ($null -eq $Row) { return $null }
+    $get = {
+        param($o, [string[]]$Names)
+        foreach ($n in $Names) {
+            if ($o -is [hashtable] -or $o -is [System.Collections.Specialized.OrderedDictionary]) {
+                if ($o.Contains($n)) { return $o[$n] }
+                # case-insensitive fallback
+                foreach ($k in @($o.Keys)) { if ("$k" -ieq $n) { return $o[$k] } }
+            }
+            else {
+                $p = $o.PSObject.Properties[$n]
+                if ($p) { return $p.Value }
+            }
+        }
+        return $null
+    }
+    $key = & $get $Row @('Key','key')
+    $total = [int](& $get $Row @('Total','total'))
+    $allowed = [int](& $get $Row @('Allowed','allowed','allow'))
+    $dropped = [int](& $get $Row @('Dropped','dropped','drop'))
+    $src = & $get $Row @('Src','src','Source','source')
+    $dst = & $get $Row @('Dst','dst','Destination','destination')
+    $port = & $get $Row @('Port','port')
+    $proto = & $get $Row @('Proto','proto','Protocol','protocol')
+    $dir = & $get $Row @('Dir','dir','Direction','direction')
+    $service = & $get $Row @('Service','service')
+    $class = & $get $Row @('Class','class')
+    $app = & $get $Row @('App','app','Application','application')
+    $first = & $get $Row @('First','first')
+    $last = & $get $Row @('Last','last')
+    return [ordered]@{
+        key     = if ($null -ne $key) { "$key" } else { $null }
+        total   = $total
+        allowed = $allowed
+        allow   = $allowed
+        dropped = $dropped
+        drop    = $dropped
+        src     = if ($null -ne $src) { "$src" } else { $null }
+        dst     = if ($null -ne $dst) { "$dst" } else { $null }
+        port    = if ($null -ne $port) { "$port" } else { $null }
+        proto   = if ($null -ne $proto) { "$proto" } else { $null }
+        dir     = if ($null -ne $dir) { "$dir" } else { $null }
+        service = if ($null -ne $service) { "$service" } else { $null }
+        class   = if ($null -ne $class) { "$class" } else { $null }
+        app     = if ($null -ne $app) { "$app" } else { $null }
+        first   = if ($first) { try { ([DateTimeOffset]$first).ToString('o') } catch { "$first" } } else { $null }
+        last    = if ($last) { try { ([DateTimeOffset]$last).ToString('o') } catch { "$last" } } else { $null }
+    }
+}
+
+function ConvertTo-WufwDashboardRows {
+    param($Rows)
+    return @(foreach ($r in @($Rows)) { ConvertTo-WufwDashboardRow $r })
+}
+
 function New-WufwWsTrafficMessage {
     <#
     .SYNOPSIS
@@ -138,12 +199,12 @@ function New-WufwWsTrafficMessage {
         lost       = $lost
         rate       = $rate
         dropRate   = $dropRate
-        topFlows   = @($Summary.TopFlows)
-        topSources = @($Summary.TopSources)
-        topDestinations = @($Summary.TopDestinations)
-        topPorts   = @($Summary.TopPorts)
-        topProtocols = @($Summary.TopProtocols)
-        topApps    = @($Summary.TopApps)
+        topFlows   = @(ConvertTo-WufwDashboardRows $Summary.TopFlows)
+        topSources = @(ConvertTo-WufwDashboardRows $Summary.TopSources)
+        topDestinations = @(ConvertTo-WufwDashboardRows $Summary.TopDestinations)
+        topPorts   = @(ConvertTo-WufwDashboardRows $Summary.TopPorts)
+        topProtocols = @(ConvertTo-WufwDashboardRows $Summary.TopProtocols)
+        topApps    = @(ConvertTo-WufwDashboardRows $Summary.TopApps)
         flowCount  = [int]$Summary.FlowCount
         otherFlows = [int]$Summary.OtherFlows
         noPortCount = [int]$Summary.NoPortCount
@@ -638,7 +699,56 @@ function Invoke-WufwDashboardRoute {
                     if (Get-Command -Name 'Get-WufwDeepAudit' -ErrorAction SilentlyContinue) {
                         $state = $null
                         try { $state = Get-WufwState } catch { }
-                        if ($state) { $audit = Get-WufwDeepAudit -State $state }
+                        if ($state) {
+                            $raw = Get-WufwDeepAudit -State $state
+                            $issueMsgs = @{
+                                'duplicates'            = 'Regras declaradas duplicadas'
+                                'shadowed'              = 'Regras sombreada(s) por outra mais ampla'
+                                'orphaned-programs'     = 'Programas referenciados inexistentes'
+                                'orphaned-services'     = 'Serviços referenciados inexistentes'
+                                'expired-temporary'     = 'Regras temporárias expiradas ainda no estado'
+                                'temporary-task-missing'= 'Há temporárias sem tarefa agendada'
+                                'temporary-task-orphaned' = 'Tarefa de temporárias órfã (sem regras)'
+                                'fragment-pressure'     = 'Muitas regras compiladas (pressão de fragmentos)'
+                                'learning-ready'        = 'Sessão learn pronta para revisão'
+                            }
+                            $checks = @(foreach ($iss in @($raw.issues)) {
+                                $sev = "$($iss.severity)".ToLowerInvariant()
+                                $level = switch ($sev) {
+                                    'error'   { 'error' }
+                                    'warning' { 'warn' }
+                                    'info'    { 'ok' }
+                                    default   { 'warn' }
+                                }
+                                $type = "$($iss.type)"
+                                $msg = if ($issueMsgs.ContainsKey($type)) { $issueMsgs[$type] } else { $type }
+                                if ($iss.count -gt 0 -and $type -notin @('learning-ready')) {
+                                    $msg = "$msg ($($iss.count))"
+                                }
+                                [ordered]@{
+                                    level    = $level
+                                    name     = $type
+                                    category = $type
+                                    message  = $msg
+                                    count    = [int]$iss.count
+                                    severity = $sev
+                                    type     = $type
+                                }
+                            })
+                            $errs = @($checks | Where-Object { $_.level -eq 'error' }).Count
+                            $warns = @($checks | Where-Object { $_.level -eq 'warn' }).Count
+                            $score = [Math]::Max(0, 100 - ($errs * 15) - ($warns * 5))
+                            $audit = [ordered]@{
+                                generatedAt = $raw.generatedAt
+                                score       = $score
+                                checks      = $checks
+                                issues      = $checks
+                                declared    = $raw.declared
+                                temporary   = $raw.temporary
+                                learning    = $raw.learning
+                                external    = $raw.external
+                            }
+                        }
                     }
                 } catch { }
                 Send-WufwJsonResponse $response ($audit | ConvertTo-Json -Depth 10 -Compress)

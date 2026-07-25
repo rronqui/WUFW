@@ -6653,6 +6653,17 @@ function Invoke-WufwSelfTest {
         $obj = $msg | ConvertFrom-Json
         $obj.type -eq 'traffic' -and $obj.data.total -eq 10 -and $obj.data.rate -ne $null
     }
+    Test-Case 'server: traffic rows em minúsculo para o frontend' {
+        $flow = @{ Key='a|b|80|TCP|IN'; Total=5; Dropped=2; Allowed=3; Src='1.2.3.4'; Dst='5.6.7.8'; Port='80'; Proto='TCP'; Dir='IN'; Service='HTTP'; Class='internet'; App=$null }
+        $msg = New-WufwWsTrafficMessage -Summary @{
+            Total=5; Allowed=3; Dropped=2; In=@{Total=5}; Out=@{Total=0}; Noise=0; Lost=0
+            TopFlows=@($flow); TopSources=@($flow); TopDestinations=@(); TopPorts=@(); TopProtocols=@(); TopApps=@()
+            FlowCount=1; OtherFlows=0; NoPortCount=0
+        } -Sparkline @(1) -EffectiveSeconds 10
+        $obj = $msg | ConvertFrom-Json
+        $r = $obj.data.topFlows[0]
+        $r.total -eq 5 -and $r.src -eq '1.2.3.4' -and $r.port -eq '80' -and $r.dropped -eq 2 -and $r.allowed -eq 3 -and $r.key -eq 'a|b|80|TCP|IN'
+    }
     Test-Case 'server: headers de segurança são definidos' {
         $headers = Get-WufwSecurityHeaders
         $headers['Content-Security-Policy'] -match "default-src 'self'" -and
