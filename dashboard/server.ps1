@@ -134,6 +134,7 @@ function ConvertTo-WufwDashboardRow {
     $app = & $get $Row @('App','app','Application','application')
     $first = & $get $Row @('First','first')
     $last = & $get $Row @('Last','last')
+    $ratio = if ($total -gt 0) { [Math]::Round(($dropped / [double]$total), 4) } else { $null }
     return [ordered]@{
         key     = if ($null -ne $key) { "$key" } else { $null }
         total   = $total
@@ -141,6 +142,7 @@ function ConvertTo-WufwDashboardRow {
         allow   = $allowed
         dropped = $dropped
         drop    = $dropped
+        ratio   = $ratio
         src     = if ($null -ne $src) { "$src" } else { $null }
         dst     = if ($null -ne $dst) { "$dst" } else { $null }
         port    = if ($null -ne $port) { "$port" } else { $null }
@@ -419,6 +421,21 @@ function Invoke-WufwWsHandleMessage {
                 try {
                     $row = $msg.row
                     if ($row) {
+                        # Contadores da linha selecionada (frontend envia total/allowed/dropped)
+                        $detail.data.total = [int]$(if ($null -ne $row.total) { $row.total } else { 0 })
+                        $detail.data.allowed = [int]$(
+                            if ($null -ne $row.allowed) { $row.allowed }
+                            elseif ($null -ne $row.allow) { $row.allow }
+                            else { 0 }
+                        )
+                        $detail.data.dropped = [int]$(
+                            if ($null -ne $row.dropped) { $row.dropped }
+                            elseif ($null -ne $row.drop) { $row.drop }
+                            else { 0 }
+                        )
+                        if ($row.first) { $detail.data.first = "$($row.first)" }
+                        if ($row.last) { $detail.data.last = "$($row.last)" }
+
                         if (Get-Command -Name 'Get-WufwAddressClass' -ErrorAction SilentlyContinue) {
                             $detail.data.srcClass = Get-WufwAddressClass "$($row.src)"
                             $detail.data.dstClass = Get-WufwAddressClass "$($row.dst)"

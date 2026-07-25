@@ -6662,7 +6662,7 @@ function Invoke-WufwSelfTest {
         } -Sparkline @(1) -EffectiveSeconds 10
         $obj = $msg | ConvertFrom-Json
         $r = $obj.data.topFlows[0]
-        $r.total -eq 5 -and $r.src -eq '1.2.3.4' -and $r.port -eq '80' -and $r.dropped -eq 2 -and $r.allowed -eq 3 -and $r.key -eq 'a|b|80|TCP|IN'
+        $r.total -eq 5 -and $r.src -eq '1.2.3.4' -and $r.port -eq '80' -and $r.dropped -eq 2 -and $r.allowed -eq 3 -and $r.key -eq 'a|b|80|TCP|IN' -and $r.ratio -eq 0.4
     }
     Test-Case 'server: headers de segurança são definidos' {
         $headers = Get-WufwSecurityHeaders
