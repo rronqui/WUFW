@@ -740,15 +740,39 @@ function wufwTrafficPanel() {
     openDetail(row) {
       const t = Alpine.store('traffic');
       t.detail = row;
-      t.detailInfo = null;
+      // Preenche stats localmente; o servidor enriquece matched/listening/classes
+      t.detailInfo = {
+        total: row.total ?? 0,
+        allowed: row.allowed ?? row.allow ?? 0,
+        dropped: row.dropped ?? row.drop ?? 0,
+        first: row.first || null,
+        last: row.last || null,
+        service: row.service || null,
+        srcClass: row.class || null,
+        dstClass: null,
+        matched: null,
+        listening: null,
+        suggestedRule: null,
+        ruleText: null,
+        dns: null
+      };
       Alpine.store('traffic').detailOpen = true;
-      // Request detail via WS
       wsSend({ type: 'detail', row: {
         src: row.src || row.key || '',
         dst: row.dst || '',
         port: String(row.port || ''),
         proto: row.proto || row.protocol || '',
-        dir: row.dir || ''
+        dir: row.dir || '',
+        srcPort: row.srcPort || row.srcport || '',
+        app: row.app || row.application || '',
+        action: row.action || '',
+        total: row.total ?? 0,
+        allowed: row.allowed ?? row.allow ?? 0,
+        dropped: row.dropped ?? row.drop ?? 0,
+        first: row.first || null,
+        last: row.last || null,
+        service: row.service || '',
+        class: row.class || ''
       }});
     },
 
