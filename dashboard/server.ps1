@@ -90,6 +90,13 @@ function New-WufwDashboardShared {
         Clients       = $clientStore
         LogAccessible = $true
         Elevated      = $false
+        # Fonte de telemetria resolvida no arranque. O painel fixava 'file', e
+        # o pfirewall.log não carrega o executável — por isso a aba Apps nascia
+        # desabilitada e todo fluxo era um IP anônimo. Numa estação, a pergunta
+        # é qual PROGRAMA falou, não qual IP.
+        Source        = 'file'
+        SourceReason  = $null
+        EtwFlags      = $null
         ContextLine   = $null
         BlindSpots    = @()
         _sparkBuffer  = [Collections.Generic.List[int]]::new()
@@ -667,6 +674,9 @@ function Invoke-WufwDashboardRoute {
                     data = [ordered]@{
                         version  = $script:WufwVersion
                         elevated = [bool]$Shared.Elevated
+                        # A aba Apps depende disto: só o ETW traz o executável.
+                        source       = "$($Shared.Source)"
+                        sourceReason = "$($Shared.SourceReason)"
                     }
                 }
                 Send-WufwWsMessage $client ($hello | ConvertTo-Json -Compress)
@@ -789,6 +799,9 @@ function Invoke-WufwDashboardRoute {
                     generation = if ($state) { [int]$state.generation } else { 0 }
                     elevated = [bool]$Shared.Elevated
                     logAccessible = [bool]$Shared.LogAccessible
+                    source = "$($Shared.Source)"
+                    sourceReason = "$($Shared.SourceReason)"
+                    etwFlags = $Shared.EtwFlags
                 }
                 Send-WufwJsonResponse $response ($body | ConvertTo-Json -Depth 8 -Compress)
             }
@@ -953,7 +966,7 @@ function Invoke-WufwDashboardRoute {
                         $source = @($Shared.Buffer)
                     }
                     else {
-                        $source = @(Read-WufwDashboardLogTail)
+                        $source = @(Read-WufwDashboardLogTail -Source "$($Shared.Source)")
                     }
                     if ($wantDrops) { $source = @($source | Where-Object { $_.Action -eq 'DROP' }) }
                     if ($wantAllows) { $source = @($source | Where-Object { $_.Action -eq 'ALLOW' }) }
@@ -1116,6 +1129,57 @@ function Send-WufwJsonResponse {
     $Response.OutputStream.Write($bytes, 0, $bytes.Length)
 }
 
+function Resolve-WufwDashboardSource {
+    <#
+    .SYNOPSIS
+        Escolhe entre ETW e pfirewall.log, e diz por quê.
+    .DESCRIPTION
+        ETW (eventos WFP 5156/5157) é a única fonte que traz o executável
+        responsável pelo fluxo. Mas só vale a pena quando produz eventos:
+        exige elevação, log Security legível e pelo menos uma das auditorias
+        (sucesso/falha) ligada. Com as duas desligadas o ETW entrega ZERO
+        eventos — trocar o arquivo por ele nesse estado transformaria um painel
+        parcial num painel vazio, que é pior. Nesse caso ficamos no arquivo e
+        registramos o motivo, para a escolha nunca ser silenciosa.
+    .OUTPUTS
+        @{ Source; Reason; EtwFlags }
+    #>
+    param([switch]$PreferFile)
+
+    if ($PreferFile) {
+        return @{ Source = 'file'; Reason = 'fonte fixada em arquivo por opção'; EtwFlags = $null }
+    }
+    $elevado = $false
+    try {
+        $elevado = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+                   ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+    catch { $elevado = $false }
+    if (-not $elevado) {
+        return @{ Source = 'file'; Reason = 'sem elevação: o log Security exige terminal elevado; sem ETW não há atribuição de processo'; EtwFlags = $null }
+    }
+    if (-not (Get-Command -Name 'New-WufwEtwReader' -ErrorAction SilentlyContinue)) {
+        return @{ Source = 'file'; Reason = 'suporte a ETW indisponível nesta instalação'; EtwFlags = $null }
+    }
+    try { [void](Get-WinEvent -ListLog Security -ErrorAction Stop) }
+    catch {
+        return @{ Source = 'file'; Reason = "log Security ilegível: $($_.Exception.Message)"; EtwFlags = $null }
+    }
+    $flags = $null
+    try { $flags = Get-WufwEtwAuditFlags }
+    catch {
+        return @{ Source = 'file'; Reason = "política de auditoria WFP não pôde ser consultada: $($_.Exception.Message)"; EtwFlags = $null }
+    }
+    if (($flags -band 3) -eq 0) {
+        return @{
+            Source = 'file'
+            Reason = "auditoria WFP desligada (sucesso e falha): o ETW não produziria evento algum. Habilite com: wufw etw enable both"
+            EtwFlags = $flags
+        }
+    }
+    return @{ Source = 'etw'; Reason = 'ETW ativo: fluxos trazem o executável responsável'; EtwFlags = $flags }
+}
+
 function Read-WufwDashboardLogTail {
     <#
     .SYNOPSIS
@@ -1128,8 +1192,21 @@ function Read-WufwDashboardLogTail {
         $MaxBytes a partir do fim; a primeira linha pode sair cortada e é
         descartada por ConvertFrom-WufwLogLine.
     #>
-    param([int]$MaxBytes = 524288)
+    param([int]$MaxBytes = 524288, [string]$Source = 'file', [int]$MaxEvents = 2000)
     if (-not (Get-Command -Name 'New-WufwTrafficReader' -ErrorAction SilentlyContinue)) { return @() }
+    # Com o coletor em ETW, ler a cauda do arquivo devolveria uma fonte
+    # DIFERENTE da que alimenta o painel: os mesmos filtros trariam outro
+    # conjunto de eventos, e sem executável. O fallback tem de seguir a fonte.
+    if ($Source -eq 'etw') {
+        $prevEtw = $ErrorActionPreference
+        $ErrorActionPreference = 'Stop'
+        try {
+            $r = New-WufwEtwReader -FromEnd $false
+            return @(Read-WufwEtwEntries -Reader $r -MaxEvents $MaxEvents)
+        }
+        catch { return @() }
+        finally { $ErrorActionPreference = $prevEtw }
+    }
     # Sem elevação, Test-Path/Get-Item sobre o pfirewall.log emitem erro NÃO
     # terminante: o catch do chamador não dispara e o registro cru vai parar no
     # console a cada GET /api/logs. Elevar para Stop torna a falha capturável
@@ -1195,19 +1272,27 @@ function Invoke-WufwDashboardTick {
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = 'Stop'
             try {
-                $filter = @{ Source = 'file' }
+                $filter = @{ Source = "$($Shared.Source)" }
                 $Shared.Reader = New-WufwTrafficReader -Filter $filter -FromEnd:$true
-                # Prova de acesso real: Test-Path em pfirewall.log pode só emitir
-                # erro não-terminante sob ACL restrita.
-                foreach ($path in @(Get-WufwLogFiles)) {
-                    if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) { continue }
-                    $fs = [System.IO.File]::Open(
-                        $path,
-                        [System.IO.FileMode]::Open,
-                        [System.IO.FileAccess]::Read,
-                        ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
-                    )
-                    $fs.Dispose()
+                if ($filter.Source -eq 'etw') {
+                    # Criar o reader ETW não prova leitura; uma consulta vazia
+                    # sim. Sem isso, um Security ilegível só apareceria como
+                    # painel eternamente sem eventos.
+                    [void](Get-WinEvent -ListLog Security -ErrorAction Stop)
+                }
+                else {
+                    # Prova de acesso real: Test-Path em pfirewall.log pode só emitir
+                    # erro não-terminante sob ACL restrita.
+                    foreach ($path in @(Get-WufwLogFiles)) {
+                        if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) { continue }
+                        $fs = [System.IO.File]::Open(
+                            $path,
+                            [System.IO.FileMode]::Open,
+                            [System.IO.FileAccess]::Read,
+                            ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+                        )
+                        $fs.Dispose()
+                    }
                 }
                 $Shared.LogAccessible = $true
             }
@@ -1345,10 +1430,19 @@ function Invoke-WufwDashboardTick {
             $contextLine = Get-WufwMonitorContextLine -State $state -NowUtc $now
         }
         if (Get-Command -Name 'Get-WufwMonitorBlindSpots' -ErrorAction SilentlyContinue) {
-            $blindSpots = @(Get-WufwMonitorBlindSpots -Source 'file' -State $state -EtwFlags $null)
+            $blindSpots = @(Get-WufwMonitorBlindSpots -Source "$($Shared.Source)" -State $state -EtwFlags $Shared.EtwFlags)
         }
         if (-not $Shared.LogAccessible) {
-            $blindSpots += 'log do firewall inacessivel — painel de trafego ficara vazio ate o ACL/caminho ser corrigido'
+            $blindSpots += $(if ($Shared.Source -eq 'etw') {
+                'log Security ilegivel — painel de trafego ficara vazio ate a leitura de eventos WFP ser restaurada'
+            } else {
+                'log do firewall inacessivel — painel de trafego ficara vazio ate o ACL/caminho ser corrigido'
+            })
+        }
+        # Cair para arquivo custa a atribuição de processo. O operador precisa
+        # saber que está vendo IPs anônimos por um motivo, e qual é o motivo.
+        if ($Shared.Source -ne 'etw' -and $Shared.SourceReason) {
+            $blindSpots += "sem atribuição de processo — $($Shared.SourceReason)"
         }
     } catch { }
     $Shared.ContextLine = $contextLine
@@ -1509,6 +1603,12 @@ function Start-WufwDashboard {
     # Create shared state
     $shared = New-WufwDashboardShared
     $shared.Elevated = $script:WufwDashboardElevated
+    # Resolvido uma vez: trocar de fonte com o coletor em curso invalidaria a
+    # janela e o offset do reader no meio do caminho.
+    $fonte = Resolve-WufwDashboardSource
+    $shared.Source = "$($fonte.Source)"
+    $shared.SourceReason = "$($fonte.Reason)"
+    $shared.EtwFlags = $fonte.EtwFlags
     $script:WufwDashboardShared = $shared
 
     # Public dir for static files

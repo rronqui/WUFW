@@ -241,6 +241,17 @@ function hostPorta(host, porta) {
   return alvo + ':' + (p || '*');
 }
 
+// O ETW entrega o caminho completo do device NT
+// ("\device\harddiskvolume3\...\chrome.exe"). Numa célula de tabela isso
+// empurra todas as outras colunas para fora; o que identifica é o executável.
+// O caminho inteiro fica no title do <td>.
+function nomeDoPrograma(caminho) {
+  const p = String(caminho || '').trim();
+  if (!p) return '—';
+  const partes = p.split(/[\\/]/);
+  return partes[partes.length - 1] || p;
+}
+
 function catAxisLabel(chart, max) {
   const w = (chart && chart.getWidth && chart.getWidth()) || 0;
   const teto = max || 180;
@@ -280,7 +291,7 @@ function clearChart(chart) {
    ALPINE STORES
    --------------------------------------------------------------------------- */
 document.addEventListener('alpine:init', () => {
-  Alpine.store('ws', { connected: false, elevated: null, reconnectIn: 0 });
+  Alpine.store('ws', { connected: false, elevated: null, reconnectIn: 0, source: 'file', sourceReason: null });
   Alpine.store('traffic', {
     summary: null, alerts: [], blindSpots: [], context: '',
     mode: 'flows', selected: -1, detail: null, detailInfo: null,
@@ -407,6 +418,10 @@ function wsDispatch(msg) {
     case 'hello':
       if (msg.data) {
         Alpine.store('ws').elevated = !!msg.data.elevated;
+        // Só o ETW carrega o executável; a aba Apps depende disto e antes
+        // ficava travada em desabilitada mesmo com o ETW disponível.
+        if (msg.data.source) Alpine.store('ws').source = msg.data.source;
+        if (msg.data.sourceReason) Alpine.store('ws').sourceReason = msg.data.sourceReason;
         if (msg.data.window) t.window = msg.data.window;
       }
       break;
@@ -967,7 +982,7 @@ function wufwTrafficPanel() {
     },
 
     get summary() { return Alpine.store('traffic').summary; },
-    get etwActive() { return false; /* ETW not available from WS by default */ },
+    get etwActive() { return Alpine.store('ws').source === 'etw'; },
     get rate() { return this.summary?.rate ?? 0; },
     get dropRate() { return this.summary?.dropRate ?? 0; },
     get lastEventAge() { return this.summary?.lastEventAge ?? null; },

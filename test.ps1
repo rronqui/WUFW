@@ -581,6 +581,34 @@ try {
             $okVersao -and $okAviso
         } finally { Remove-Item -LiteralPath $solo -Recurse -Force -ErrorAction SilentlyContinue }
     }
+    Test-Check 'dashboard escolhe a fonte de telemetria e justifica' {
+        # O painel fixava Source='file' em tres pontos: o pfirewall.log nao traz
+        # o executavel, entao a aba Apps nascia morta e todo fluxo era um IP
+        # anonimo. A escolha agora e resolvida, e nunca silenciosa.
+        $srv = Join-Path (Split-Path -Parent $main) 'dashboard/server.ps1'
+        if (-not (Test-Path -LiteralPath $srv)) { return $false }
+        $src = Get-Content -LiteralPath $srv -Raw
+        $temResolver = $src -match 'function Resolve-WufwDashboardSource'
+        # Coletor, blind spots e fallback de /api/logs seguem a fonte resolvida.
+        $coletorOk = $src -match '\$filter = @\{ Source = "\$\(\$Shared\.Source\)" \}'
+        $blindOk   = $src -match 'Get-WufwMonitorBlindSpots -Source "\$\(\$Shared\.Source\)"'
+        $tailOk    = $src -match 'Read-WufwDashboardLogTail -Source "\$\(\$Shared\.Source\)"'
+        # Auditoria WFP desligada => ETW nao produz evento algum; trocar para
+        # ETW nesse estado esvaziaria o painel. Tem de continuar em arquivo.
+        $guardaFlags = $src -match '\(\$flags -band 3\) -eq 0'
+        # E a queda para arquivo tem de aparecer como ponto cego.
+        $avisoOk = $src -match 'sem atribuição de processo'
+        $temResolver -and $coletorOk -and $blindOk -and $tailOk -and $guardaFlags -and $avisoOk
+    }
+    Test-Check 'aba Apps segue a fonte real, nao um valor fixo' {
+        $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'
+        if (-not (Test-Path -LiteralPath $js)) { return $false }
+        $src = Get-Content -LiteralPath $js -Raw
+        # Antes: get etwActive() { return false; }
+        ($src -match "etwActive\(\)\s*\{\s*return Alpine\.store\('ws'\)\.source === 'etw'") -and
+        ($src -notmatch 'ETW not available from WS by default') -and
+        ($src -match 'function nomeDoPrograma\(')
+    }
     Test-Check 'rotulo de fluxo coloca IPv6 entre colchetes' {
         # "2001:4860:4860::8888:443" é um endereço IPv6 válido por si só: colado
         # sem colchetes não dá para saber onde termina o host e começa a porta.

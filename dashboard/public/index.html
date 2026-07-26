@@ -386,7 +386,10 @@
               <button class="tab" :class="mode === 'ports' && 'tab-active'" @click="setMode('ports')" role="tab" :aria-selected="mode === 'ports'">Portas</button>
               <button class="tab" :class="mode === 'protocols' && 'tab-active'" @click="setMode('protocols')" role="tab" :aria-selected="mode === 'protocols'">Protocolos</button>
               <button class="tab" :class="mode === 'apps' && 'tab-active'" @click="setMode('apps')" role="tab" :aria-selected="mode === 'apps'"
-                      :disabled="!etwActive" :title="!etwActive ? 'Requer fonte ETW: o pfirewall.log não traz o executável' : ''">Apps</button>
+                      :disabled="!etwActive"
+                      :title="etwActive ? 'Atribuição por executável (fonte ETW)'
+                              : ('Requer fonte ETW: o pfirewall.log não traz o executável — '
+                                 + ($store.ws.sourceReason || 'fonte atual: arquivo'))">Apps</button>
             </div>
 
             <div class="sparkline-wrap" x-ref="sparklineChart" aria-label="Eventos por tick"></div>
@@ -651,11 +654,14 @@
                   <tr>
                     <th scope="col">Hora</th><th scope="col">Ação</th><th scope="col">Dir</th><th scope="col">Proto</th>
                     <th scope="col">Origem</th><th scope="col">Destino</th><th scope="col">Porta</th><th scope="col">Tam</th>
+                    <!-- Só com ETW existe executável; com arquivo a coluna seria
+                         uma fileira de traços ocupando largura útil. -->
+                    <th scope="col" x-show="$store.ws.source === 'etw'">Programa</th>
                   </tr>
                 </thead>
                 <tbody>
                   <template x-if="paginatedEntries.length === 0">
-                    <tr><td colspan="8" class="empty-state">
+                    <tr><td :colspan="$store.ws.source === 'etw' ? 9 : 8" class="empty-state">
                       <div class="empty-icon" aria-hidden="true">&#x1F4ED;</div>
                       <div>Nenhuma entrada de log</div>
                       <template x-for="(reason, ri) in emptyReasons" :key="ri">
@@ -669,10 +675,15 @@
                       <td><span class="badge" :class="e.action === 'DROP' ? 'badge-danger' : 'badge-success'" x-text="e.action"></span></td>
                       <td x-text="e.dir"></td>
                       <td x-text="e.proto"></td>
-                      <td class="mono" x-text="e.src + (e.srcPort ? ':' + e.srcPort : '')"></td>
-                      <td class="mono" x-text="e.dst + (e.dstPort ? ':' + e.dstPort : '')"></td>
+                      <!-- hostPorta: "2001:db8::1:443" é um IPv6 válido por si
+                           só; sem colchetes não dá para saber onde acaba o
+                           endereço. Mesma correção do rótulo de fluxo. -->
+                      <td class="mono" x-text="e.srcPort ? hostPorta(e.src, e.srcPort) : e.src"></td>
+                      <td class="mono" x-text="e.dstPort ? hostPorta(e.dst, e.dstPort) : e.dst"></td>
                       <td class="mono" x-text="e.dstPort || '-'"></td>
                       <td x-text="e.size || '-'"></td>
+                      <td x-show="$store.ws.source === 'etw'" :title="e.app || ''"
+                          x-text="nomeDoPrograma(e.app)"></td>
                     </tr>
                   </template>
                 </tbody>
