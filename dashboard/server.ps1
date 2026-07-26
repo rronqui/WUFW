@@ -1465,11 +1465,10 @@ function Invoke-WufwDashboardTick {
                 'log do firewall inacessivel — painel de trafego ficara vazio ate o ACL/caminho ser corrigido'
             })
         }
-        # Cair para arquivo custa a atribuição de processo. O operador precisa
-        # saber que está vendo IPs anônimos por um motivo, e qual é o motivo.
-        if ($Shared.Source -ne 'etw' -and $Shared.SourceReason) {
-            $blindSpots += "sem atribuição de processo — $($Shared.SourceReason)"
-        }
+        # A falta de atribuição de processo NÃO entra aqui: blindSpots vira
+        # "Possível causa" no estado vazio das tabelas, e essa limitação não
+        # explica tabela vazia — explica coluna ausente. Vai pela faixa do topo,
+        # alimentada por ws.sourceReason.
     } catch { }
     $Shared.ContextLine = $contextLine
     $Shared.BlindSpots = $blindSpots

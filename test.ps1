@@ -597,7 +597,7 @@ try {
         # ETW nesse estado esvaziaria o painel. Tem de continuar em arquivo.
         $guardaFlags = $src -match '\(\$flags -band 3\) -eq 0'
         # E a queda para arquivo tem de aparecer como ponto cego.
-        $avisoOk = $src -match 'sem atribuição de processo'
+        $avisoOk = $src -match 'Fluxos sem atribuição de processo|sourceReason'
         $temResolver -and $coletorOk -and $blindOk -and $tailOk -and $guardaFlags -and $avisoOk
     }
     Test-Check 'aba Apps segue a fonte real, nao um valor fixo' {

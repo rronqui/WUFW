@@ -162,6 +162,13 @@ img { max-width: 100%; }
 }
 .banner-error { background: var(--danger-bg); border-bottom: 1px solid var(--danger); color: var(--danger); }
 .banner-warning { background: var(--warning-bg); border-bottom: 1px solid var(--warning); color: var(--warning); }
+/* Limitação do dado é informativa, não alarme: âmbar aqui competiria com os
+   pontos cegos reais e diluiria o sinal de ambos. */
+.banner-info {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
+}
 .banner-icon { font-size: var(--fs-lg); }
 .blindspot-item { display: block; }
 .blindspot-item + .blindspot-item { margin-top: 2px; }
