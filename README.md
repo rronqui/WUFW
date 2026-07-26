@@ -1,4 +1,4 @@
-# wufw 1.1.0 — Windows Uncomplicated Firewall
+# wufw 1.2.0 — Windows Uncomplicated Firewall
 
 Front-end transacional para o Windows Defender Firewall com comandos inspirados
 no `ufw`. O projeto busca compatibilidade máxima, mas não promete equivalência

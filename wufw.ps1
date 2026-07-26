@@ -34,7 +34,7 @@ param(
 # CONSTANTES E CAMINHOS
 # ---------------------------------------------------------------------------
 
-$script:WufwVersion   = '1.1.0'
+$script:WufwVersion   = '1.2.0'
 $script:StateVersion  = 4
 $script:Root          = Join-Path $env:ProgramData 'wufw'
 $script:StatePath     = Join-Path $script:Root 'state.json'
@@ -7217,9 +7217,9 @@ SAÍDA JSON
     data (resultado do comando), messages[] e warnings[].
 
   Exemplo:
-    {"schemaVersion":1,"tool":"wufw","version":"1.1.0",
+    {"schemaVersion":1,"tool":"wufw","version":"1.2.0",
      "command":"version","ok":true,"exitCode":0,
-     "data":{"version":"1.1.0"},"messages":[],"warnings":[]}
+     "data":{"version":"1.2.0"},"messages":[],"warnings":[]}
 
   data é estruturado em status, show, doctor, explain, validate, diff, export,
   apply/import, snapshot, init, suggest, learn, temporary, cleanup, recovery,

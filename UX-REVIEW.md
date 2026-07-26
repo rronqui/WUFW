@@ -1,4 +1,4 @@
-# WUFW 1.1.0 — revisão completa de UX/UI
+# WUFW 1.2.0 — revisão completa de UX/UI
 
 Esta revisão cobre toda a interface pública do WUFW: descoberta, ajuda,
 consultas, mutações, erros, automação, monitor, instalação e desinstalação. Em
@@ -11,7 +11,7 @@ explicável e seguro por padrão.
 
 ## Resultado da auditoria
 
-| Área | Critério de aceite | Implementação 1.1.0 |
+| Área | Critério de aceite | Implementação 1.2.0 |
 |---|---|---|
 | Descoberta | Usuário encontra uma rota segura sem ler um manual longo | `help` curto, famílias de tarefas e seção “Comece com segurança” |
 | Ajuda contextual | Sintaxe, risco, exemplos e próxima ação junto da tarefa | 26 tópicos, `help COMANDO`, `COMANDO --help` e `help all` |
