@@ -135,10 +135,56 @@ function Get-WufwHistory {
         $portMap.Values | Sort-Object @{ Expression = { $_.total }; Descending = $true } | Select-Object -First 20
     )
 
+    # Linha do tempo de eventos de segurança. Os alertas já eram gravados em
+    # cada tick, mas nunca eram lidos de volta: no painel viviam ~2min e
+    # sumiam. Quem defende a máquina e saiu para uma reunião não tinha como
+    # saber que houve varredura. Ticks consecutivos repetem o MESMO alerta
+    # enquanto o ataque dura, então colapsamos por (tipo, origem, porta) num
+    # evento com início, fim e pico de evidência — dez linhas idênticas seriam
+    # ruído e ainda esconderiam por quanto tempo o ataque durou.
+    $eventos = New-Object System.Collections.ArrayList
+    $abertos = @{}
+    foreach ($e in $raw) {
+        $quando = $null
+        try {
+            $quando = [DateTimeOffset]::Parse("$($e.t)", [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::RoundtripKind)
+        } catch { continue }
+        foreach ($a in @($e.alerts)) {
+            $tipo = "$($a.Type)";   if (-not $tipo)   { $tipo = "$($a.type)" }
+            $origem = "$($a.Source)"; if (-not $origem) { $origem = "$($a.source)" }
+            if (-not $tipo -and -not $origem) { continue }
+            $porta = "$($a.Port)";  if (-not $porta)  { $porta = "$($a.port)" }
+            $texto = "$($a.Text)";  if (-not $texto)  { $texto = "$($a.text)" }
+            $evid = 0
+            try { $evid = [int]$(if ($null -ne $a.Evidence) { $a.Evidence } else { $a.evidence }) } catch { }
+            $chave = "$tipo|$origem|$porta"
+            if ($abertos.ContainsKey($chave)) {
+                $cur = $abertos[$chave]
+                $cur.last = $quando.ToString('o')
+                $cur.ticks = [int]$cur.ticks + 1
+                if ($evid -gt [int]$cur.peakEvidence) { $cur.peakEvidence = $evid }
+                if ($texto) { $cur.text = $texto }
+            }
+            else {
+                $novo = [ordered]@{
+                    kind = $tipo; source = $origem; port = $porta; text = $texto
+                    first = $quando.ToString('o'); last = $quando.ToString('o')
+                    ticks = 1; peakEvidence = $evid
+                }
+                $abertos[$chave] = $novo
+                [void]$eventos.Add($novo)
+            }
+        }
+    }
+    $timeline = @($eventos | Sort-Object @{ Expression = { "$($_.last)" }; Descending = $true })
+
     return [ordered]@{
         buckets    = @($buckets.ToArray())
         topSources = @($topSources)
         topPorts   = @($topPorts)
+        alerts     = @($timeline)
+        alertCount = @($timeline).Count
         range      = $Range
     }
 }

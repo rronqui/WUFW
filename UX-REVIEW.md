@@ -68,6 +68,14 @@ sua informação pede, sob uma navegação lateral persistente.
   (`deny in from 203.0.113.9 to any port 3389`) não conta como proteção da
   porta, porque ela segue aberta para todo o resto — contá-la seria falsa
   segurança. Cada linha exposta traz o comando de fechamento pronto.
+- `Histórico` ganhou **eventos de segurança no período**. Os alertas já eram
+  gravados em cada tick, mas nunca eram lidos de volta: viviam ~2 min na Visão
+  geral e sumiam sem deixar registro — quem saiu da frente da tela não tinha
+  como saber que houve varredura. Ticks consecutivos repetem o mesmo alerta
+  enquanto o ataque dura, então a linha do tempo colapsa por (tipo, origem,
+  porta) num episódio com início, fim e pico de evidência. A **duração** é o
+  que o alerta efêmero nunca conseguiu dizer: "força bruta em 3389 por 43min"
+  é uma decisão diferente de "força bruta em 3389 por 40s".
 - O antigo card `Status` virou faixa de pílulas na barra superior — os mesmos
   quatro valores, sempre visíveis, sem consumir uma célula da grade.
 - Em `Tráfego`, tabela e gráfico ficam lado a lado acima de 1200px. Empilhados

@@ -39,16 +39,17 @@ function ago(sec) {
 }
 
 function normalizeHistoryPayload(json) {
-  if (!json) return { buckets: [], topSources: [], topPorts: [] };
+  if (!json) return { buckets: [], topSources: [], topPorts: [], alerts: [] };
   // API may wrap as {data:{...}} or return the object/array directly.
   const payload = json.data || json;
   if (Array.isArray(payload)) {
-    return { buckets: payload, topSources: [], topPorts: [] };
+    return { buckets: payload, topSources: [], topPorts: [], alerts: [] };
   }
   return {
     buckets: payload.buckets || [],
     topSources: payload.topSources || [],
-    topPorts: payload.topPorts || []
+    topPorts: payload.topPorts || [],
+    alerts: payload.alerts || []
   };
 }
 
@@ -293,7 +294,7 @@ document.addEventListener('alpine:init', () => {
     rules: [], temporary: [], generation: 0
   });
   Alpine.store('advisor', { messages: [], loading: false, config: null });
-  Alpine.store('history', { range: '24h', data: { buckets: [], topSources: [], topPorts: [] } });
+  Alpine.store('history', { range: '24h', data: { buckets: [], topSources: [], topPorts: [], alerts: [] } });
   Alpine.store('globalFilter', {
     from: null, to: null, port: null, notPort: null,
     proto: null, direction: null, action: null, app: null,
@@ -1411,6 +1412,30 @@ function wufwAdvisorPanel() {
    --------------------------------------------------------------------------- */
 function wufwHistoryPanel() {
   return {
+    // Eventos de segurança do período: o servidor colapsa ticks consecutivos
+    // do mesmo alerta, então cada linha é um episódio, não uma amostragem.
+    get eventos() {
+      return Alpine.store('history').data.alerts || [];
+    },
+    horaCurta(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      return isNaN(d) ? '—' : d.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    },
+    rotuloTipo(k) {
+      return { portscan: 'varredura', bruteforce: 'força bruta', newsource: 'origem nova' }[k] || (k || 'alerta');
+    },
+    duracao(ev) {
+      if (!ev || !ev.first || !ev.last) return '—';
+      const a = new Date(ev.first), b = new Date(ev.last);
+      if (isNaN(a) || isNaN(b)) return '—';
+      const s = Math.max(0, Math.round((b - a) / 1000));
+      // Um episódio visto num tick só não durou 0s — durou "menos que a janela".
+      if (s < 60) return s > 0 ? s + 's' : '< 1min';
+      if (s < 3600) return Math.round(s / 60) + 'min';
+      return (s / 3600).toFixed(1) + 'h';
+    },
+
     range: '24h',
     timelineChart: null,
     heatmapChart: null,

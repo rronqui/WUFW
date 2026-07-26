@@ -596,6 +596,9 @@ img { max-width: 100%; }
 /* Uma porta exposta tem de saltar da tabela sem depender de ler a coluna. */
 .expo-row-exposto { background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .expo-fix { margin-left: 8px; }
+.sec-title { margin: 20px 0 6px; }
+.evt-tag-portscan { color: var(--danger); border-color: var(--danger); }
+.evt-tag-bruteforce { color: var(--warning); border-color: var(--warning); }
 
 /* ---------------------------------------------------------------------------
    ALERT CARDS

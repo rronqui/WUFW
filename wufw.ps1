@@ -6560,6 +6560,54 @@ function Invoke-WufwSelfTest {
         (ConvertTo-WufwFlowRuleText $outRow) -eq 'allow out to 1.1.1.1 port 443 proto tcp' -and
         $null -eq (ConvertTo-WufwFlowRuleText $icmpRow)
     }
+    Test-Case 'historico: alertas viram linha do tempo colapsada' {
+        # Os alertas ja eram gravados em cada tick mas nunca lidos de volta:
+        # sumiam da tela em ~2min sem deixar registro. Ticks consecutivos
+        # repetem o mesmo alerta enquanto o ataque dura, entao o mesmo
+        # (tipo, origem, porta) tem de virar UM episodio com inicio e fim.
+        if (-not (Get-Command -Name 'Get-WufwHistory' -ErrorAction SilentlyContinue)) { return $true }
+        $antigo = $script:HistoryDir
+        $tmp = Join-Path $env:TEMP ('wufw-hist-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $tmp -Force)
+        try {
+            $script:HistoryDir = $tmp
+            $base = [DateTimeOffset]::UtcNow.AddMinutes(-30)
+            $arq = Join-Path $tmp ($base.ToString('yyyy-MM-dd') + '.jsonl')
+            $linhas = New-Object System.Collections.ArrayList
+            # Mesma varredura em 3 ticks + uma forca bruta num tick.
+            for ($i = 0; $i -lt 3; $i++) {
+                $t = $base.AddMinutes($i)
+                [void]$linhas.Add((@{
+                    t = $t.ToString('o'); total = 10; allow = 0; drop = 10
+                    'in' = 10; out = 0; noise = 0; lost = 0
+                    alerts = @(@{ Type = 'portscan'; Source = '203.0.113.7'; Evidence = (20 + $i); Text = 'varredura' })
+                    topSources = @(); topPorts = @()
+                } | ConvertTo-Json -Compress -Depth 4))
+            }
+            [void]$linhas.Add((@{
+                t = $base.AddMinutes(3).ToString('o'); total = 5; allow = 0; drop = 5
+                'in' = 5; out = 0; noise = 0; lost = 0
+                alerts = @(@{ Type = 'bruteforce'; Source = '198.51.100.9'; Port = '3389'; Evidence = 40; Text = 'forca bruta' })
+                topSources = @(); topPorts = @()
+            } | ConvertTo-Json -Compress -Depth 4))
+            [IO.File]::WriteAllText($arq, (($linhas -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+
+            $h = Get-WufwHistory -Range '24h'
+            $evs = @($h.alerts)
+            $scan = @($evs | Where-Object { $_.kind -eq 'portscan' })
+            $bf = @($evs | Where-Object { $_.kind -eq 'bruteforce' })
+            # 4 ticks, 4 alertas gravados, mas apenas 2 episodios.
+            ($h.alertCount -eq 2) -and ($evs.Count -eq 2) -and
+            ($scan.Count -eq 1) -and ([int]$scan[0].ticks -eq 3) -and
+            ([int]$scan[0].peakEvidence -eq 22) -and
+            ("$($scan[0].first)" -ne "$($scan[0].last)") -and
+            ($bf.Count -eq 1) -and ("$($bf[0].port)" -eq '3389') -and ([int]$bf[0].ticks -eq 1)
+        }
+        finally {
+            $script:HistoryDir = $antigo
+            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
     Test-Case 'exposicao: escopo de bind classifica alcance' {
         (Get-WufwBindScope '0.0.0.0') -eq 'all' -and
         (Get-WufwBindScope '::') -eq 'all' -and
