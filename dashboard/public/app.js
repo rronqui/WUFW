@@ -319,6 +319,48 @@ document.addEventListener('alpine:init', () => {
   // Exposição nunca aberta — a superfície é a pergunta que o operador precisa
   // ver sem ir procurar.
   Alpine.store('exposure', { exposed: 0, loaded: false });
+  // Nomes reversos, compartilhados entre painéis: o mesmo IP aparece no
+  // alerta, na tabela e no drawer, e resolver três vezes gastaria três vezes
+  // o orçamento do servidor. undefined = nunca pedido; null = pedido e sem
+  // nome — a distinção evita ficar repedindo o que não resolve.
+  Alpine.store('dns', {
+    // { ip: { v: nome|null, at: epochMs } }
+    entradas: {},
+    pendentes: {},
+    // O servidor reconsulta um timeout após 30s. Se o cliente guardasse o null
+    // para sempre, uma falha momentânea esconderia o nome até recarregar a
+    // página. Cinco minutos deixa a falha cicatrizar sem repetir consulta
+    // inútil a cada passada.
+    ttlNuloMs: 300000,
+
+    nome(ip) { return this.entradas[ip]?.v ?? null; },
+    _precisa(ip) {
+      if (!ip || this.pendentes[ip]) return false;
+      const e = this.entradas[ip];
+      if (e === undefined) return true;
+      if (e.v) return false;                                   // já tem nome
+      return (Date.now() - e.at) > this.ttlNuloMs;             // null envelhecido
+    },
+
+    async resolver(ips) {
+      const alvo = [...new Set((ips || []).filter(ip => this._precisa(ip)))].slice(0, 12);
+      if (alvo.length === 0) return;
+      alvo.forEach(ip => { this.pendentes[ip] = true; });
+      try {
+        const r = await fetch('/api/resolve?ips=' + encodeURIComponent(alvo.join(',')));
+        if (r.ok) {
+          const j = await r.json();
+          const m = (j.data || j).names || {};
+          const agora = Date.now();
+          // Só grava o que o servidor de fato respondeu. O que ficou de fora
+          // (orçamento estourado) segue ausente e é repedido — gravar null ali
+          // marcaria como "sem nome" algo nunca consultado.
+          Object.keys(m).forEach(ip => { this.entradas[ip] = { v: m[ip], at: agora }; });
+        }
+      } catch (e) { /* não grava nada; próxima passada tenta de novo */ }
+      finally { alvo.forEach(ip => { delete this.pendentes[ip]; }); }
+    }
+  });
 });
 
 /* ---------------------------------------------------------------------------
@@ -463,6 +505,9 @@ function wsDispatch(msg) {
         t.alerts = t.alerts
           .filter(a => !a.ttlSeconds || !a.receivedAt || (now - a.receivedAt) < a.ttlSeconds * 1000)
           .slice(0, 50);
+        // Resolve na CHEGADA do alerta, não no getter: getter reexecuta a cada
+        // render e disparar efeito colateral ali é convite a laço.
+        if (normalized.source) Alpine.store('dns').resolver([normalized.source]);
       }
       break;
 
@@ -976,11 +1021,21 @@ function wufwTrafficPanel() {
         const s = Alpine.store('traffic').summary;
         if (s) this.$nextTick(() => this.renderCharts());
       });
+      // As linhas visíveis trocam conforme a janela desliza. Resolver a cada
+      // atualização (2s) seria uma rajada de consultas; a cada 10s acompanha
+      // a tela sem pressionar o servidor, e o cache absorve a repetição.
+      this._dnsTimer = setInterval(() => {
+        if (!document.hidden) this.resolverVisiveis();
+      }, 10000);
+      this.$nextTick(() => this.resolverVisiveis());
       // Init sparkline chart
       this.$nextTick(() => {
         this.sparkChart = makeChart(this.$refs.sparklineChart);
       });
     },
+    // O componente é instanciado duas vezes (KPIs na Visão geral e a seção
+    // Tráfego): sem limpar, cada troca de seção deixaria um timer vivo.
+    destroy() { if (this._dnsTimer) clearInterval(this._dnsTimer); },
 
     get summary() { return Alpine.store('traffic').summary; },
     get etwActive() { return Alpine.store('ws').source === 'etw'; },
@@ -1074,6 +1129,21 @@ function wufwTrafficPanel() {
 
     setMode(m) {
       this.mode = m;
+      this.resolverVisiveis();
+    },
+
+    // Resolve só o que está na tela e só nas abas de endereço. Disparado na
+    // troca de aba e não a cada render: a janela desliza a cada 2s e resolver
+    // no getter geraria uma rajada de consultas por segundo.
+    resolverVisiveis() {
+      if (!['sources', 'destinations', 'flows'].includes(this.mode)) return;
+      const linhas = this.filteredRows.slice(0, 12);
+      const ips = linhas.map(r => {
+        if (this.mode === 'sources') return r.key || r.src;
+        if (this.mode === 'destinations') return r.key || r.dst;
+        return r.dst;   // fluxos: o destino é o lado que costuma ter nome
+      }).filter(Boolean);
+      Alpine.store('dns').resolver(ips);
     },
 
     togglePause() {
@@ -1106,6 +1176,9 @@ function wufwTrafficPanel() {
       if (!row) return;
       const t = Alpine.store('traffic');
       t.detail = row;
+      // Duas consultas no máximo, disparadas só ao abrir: é o ponto onde o
+      // operador está decidindo, e onde saber de quem é o endereço importa.
+      Alpine.store('dns').resolver([row.src, row.dst]);
       // Preenche stats localmente; o servidor enriquece matched/listening/classes
       t.detailInfo = {
         total: row.total ?? 0,
@@ -1149,6 +1222,17 @@ function wufwTrafficPanel() {
       if (d > 0) return 'row-drop';
       if (a > 0) return 'row-allow';
       return '';
+    },
+
+    // Rótulo da TABELA: mesmo identificador do gráfico, mais o nome reverso
+    // quando já resolvido. Fica fora de rowLabel() de propósito — aquele
+    // alimenta também o eixo do gráfico, onde a truncagem preserva o FIM e um
+    // nome longo comeria o IP inteiro. Na tabela há largura; no eixo não.
+    rowLabelComNome(row) {
+      const base = this.rowLabel(row);
+      if (!['sources', 'destinations'].includes(this.mode)) return base;
+      const n = Alpine.store('dns').nome(row.key || row.src || row.dst);
+      return n ? base + '  ·  ' + n : base;
     },
 
     rowLabel(row) {

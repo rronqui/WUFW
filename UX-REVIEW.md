@@ -89,6 +89,19 @@ sua informação pede, sob uma navegação lateral persistente.
   ataque geraria desconfiança no painel inteiro no primeiro falso positivo.
   Rajada, multicast, tráfego bloqueado, entrada e amostra insuficiente são
   descartados; a cor sobe com a regularidade, não com uma severidade inventada.
+- **Nome reverso** no drawer, nos alertas e nas abas de origem/destino. Um IP
+  sozinho não atribui nada; `dns.google` ou `ec2-….compute.amazonaws.com` sim.
+  O nome nunca substitui o endereço — o IP é o que casa com regra e filtro, o
+  nome é contexto, e a hierarquia visual diz isso. Fica fora do eixo dos
+  gráficos de propósito: lá a truncagem preserva o fim e um nome longo comeria
+  o IP inteiro. O servidor é um laço único, então a resolução tem teto de 12
+  endereços e orçamento de 1,2s por requisição; o que não couber volta como
+  pendente e é repedido, nunca como "sem nome". Multicast, broadcast e
+  link-local não geram consulta — não têm PTR e cada tentativa custaria o
+  prazo inteiro. Timeout e "não tem PTR" têm prazos de cache diferentes (30s
+  contra 5min): a primeira consulta de um processo é a mais lenta e, tratada
+  como negativo definitivo, escondia por minutos endereços que resolvem em
+  20ms.
 - `Histórico` ganhou **eventos de segurança no período**. Os alertas já eram
   gravados em cada tick, mas nunca eram lidos de volta: viviam ~2 min na Visão
   geral e sumiam sem deixar registro — quem saiu da frente da tela não tinha

@@ -557,6 +557,15 @@ img { max-width: 100%; }
   font-size: var(--fs-xs);
   margin-top: 4px;
 }
+/* Nome reverso: contexto, não identidade. Fica visualmente subordinado ao
+   endereço, que é o que casa com regra e filtro. */
+.detail-addr { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.detail-dns, .alert-dns {
+  font-size: var(--fs-xs); color: var(--text-muted);
+  word-break: break-all;
+}
+.alert-dns::before { content: '· '; }
+
 .rule-box code { flex: 1; word-break: break-all; }
 /* Uma regra que ABRE uma porta e uma que BLOQUEIA uma origem não podem sair
    visualmente idênticas num painel de firewall: a borda diz o que o comando

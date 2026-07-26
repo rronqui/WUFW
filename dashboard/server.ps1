@@ -892,6 +892,48 @@ function Invoke-WufwDashboardRoute {
                 }
                 Send-WufwJsonResponse $response (ConvertTo-Json -InputObject $expo -Depth 8 -Compress)
             }
+            elseif ($path.StartsWith('/api/resolve')) {
+                if ($method -ne 'GET') { $response.StatusCode = 405; return }
+                # O servidor é um laço único: cada consulta DNS custa até 400ms
+                # e travaria todo o painel se viessem às dezenas. Teto de itens
+                # E orçamento total de tempo — o que não couber volta como null
+                # e o frontend pede de novo depois (o cache faz o resto).
+                $ips = @()
+                if ($request.Url.Query -match '[?&]ips=([^&]+)') {
+                    $ips = @(([uri]::UnescapeDataString($Matches[1]) -split ',') |
+                        ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Unique)
+                }
+                $mapa = [ordered]@{}
+                $limite = 12
+                $relogio = [Diagnostics.Stopwatch]::StartNew()
+                $orcamentoMs = 1200
+                $n = 0
+                foreach ($ip in $ips) {
+                    if ($n -ge $limite) { break }
+                    $n++
+                    # Endereço inválido nunca vira consulta: seria o timeout
+                    # inteiro gasto para descobrir o óbvio.
+                    $valido = $false
+                    try { [void][System.Net.IPAddress]::Parse($ip); $valido = $true } catch { }
+                    if (-not $valido) { $mapa[$ip] = $null; continue }
+                    if (-not (Get-Command -Name 'Test-WufwResolvableAddress' -ErrorAction SilentlyContinue)) {
+                        $mapa[$ip] = $null; continue
+                    }
+                    if (-not (Test-WufwResolvableAddress $ip)) { $mapa[$ip] = $null; continue }
+                    # Estourou o orçamento: OMITE do mapa em vez de devolver
+                    # null. null significa "consultei e não tem nome", e o
+                    # cliente grava isso para sempre — devolver null aqui
+                    # marcaria como sem-nome algo que nem chegou a ser
+                    # consultado. Ausente = o cliente tenta de novo.
+                    if ($relogio.ElapsedMilliseconds -ge $orcamentoMs) { continue }
+                    $mapa[$ip] = $(try { Get-WufwReverseDns -Ip $ip } catch { $null })
+                }
+                $relogio.Stop()
+                Send-WufwJsonResponse $response (ConvertTo-Json -InputObject ([ordered]@{
+                    names = $mapa
+                    pending = @(@($ips) | Where-Object { -not $mapa.Contains("$_") })
+                }) -Depth 4 -Compress)
+            }
             elseif ($path -eq '/api/posture') {
                 if ($method -ne 'GET') { $response.StatusCode = 405; return }
                 $range = '24h'

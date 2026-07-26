@@ -5935,19 +5935,73 @@ function Get-WufwListeningProcess {
     catch { return $null }
 }
 
+$script:WufwDnsTtlOk      = [TimeSpan]::FromMinutes(60)
+$script:WufwDnsTtlFail    = [TimeSpan]::FromMinutes(5)
+# Timeout NÃO é resposta: significa "não respondeu a tempo", não "não tem
+# nome". A primeira consulta de um processo é a mais lenta (o resolvedor
+# inicializa) e chegava a estourar o prazo — gravar isso como negativo
+# definitivo escondia por minutos endereços que resolvem em 20ms.
+$script:WufwDnsTtlTimeout = [TimeSpan]::FromSeconds(30)
+
 function Get-WufwReverseDns {
-    param([string]$Ip)
+    <#
+    .SYNOPSIS
+        Nome reverso do endereço, com cache e prazo de validade.
+    .DESCRIPTION
+        O cache antigo guardava o resultado para sempre, inclusive o negativo:
+        uma falha momentânea de DNS marcava o endereço como "sem nome" pelo
+        resto da vida do processo — num dashboard que roda por dias isso
+        significa nunca mais resolver aquele IP. Agora o negativo expira em 5
+        min e o positivo em 60.
+    #>
+    param([string]$Ip, [int]$TimeoutMs = 600)
     if (-not $Ip) { return $null }
     if (-not $script:WufwDnsCache) { $script:WufwDnsCache = @{} }
-    if ($script:WufwDnsCache.ContainsKey($Ip)) { return $script:WufwDnsCache[$Ip] }
+    $agora = Get-Date
+    if ($script:WufwDnsCache.ContainsKey($Ip)) {
+        $e = $script:WufwDnsCache[$Ip]
+        # Entrada do formato antigo (string pura) continua válida.
+        if ($e -isnot [hashtable]) { return $e }
+        $ttl = if ($e.Name) { $script:WufwDnsTtlOk }
+               elseif ($e.Timeout) { $script:WufwDnsTtlTimeout }
+               else { $script:WufwDnsTtlFail }
+        if (($agora - [datetime]$e.At) -lt $ttl) { return $e.Name }
+    }
     $name = $null
+    $expirou = $false
     try {
         $task = [System.Net.Dns]::GetHostEntryAsync($Ip)
-        if ($task.Wait(400) -and $task.Result) { $name = $task.Result.HostName }
+        if ($task.Wait($TimeoutMs)) {
+            # Concluiu dentro do prazo: com nome, ou com falha real (sem PTR).
+            if ($task.Result) { $name = $task.Result.HostName }
+        }
+        else { $expirou = $true }
     }
-    catch { }
-    $script:WufwDnsCache[$Ip] = $name
+    catch {
+        # Task.Wait embrulha a falha em AggregateException; SocketException
+        # aqui é resposta legítima do resolvedor ("não existe PTR"), não
+        # indisponibilidade — vale o TTL normal de negativo.
+        $expirou = $false
+    }
+    # Um PTR que devolve o próprio IP não é nome: não acrescenta nada à tela.
+    if ($name -and $name -eq $Ip) { $name = $null }
+    $script:WufwDnsCache[$Ip] = @{ Name = $name; At = $agora; Timeout = $expirou }
     return $name
+}
+
+function Test-WufwResolvableAddress {
+    <#
+    .SYNOPSIS
+        Vale a pena gastar uma consulta DNS neste endereço?
+    .DESCRIPTION
+        Multicast, broadcast e link-local não têm PTR útil e cada tentativa
+        custa o timeout inteiro. Loopback e rede local resolvem rápido pelo
+        resolvedor local e ajudam a identificar o vizinho, então passam.
+    #>
+    param([string]$Ip)
+    if (-not $Ip) { return $false }
+    $classe = Get-WufwAddressClass $Ip
+    return ($classe -notin @('multicast', 'broadcast', 'link-local', ''))
 }
 
 function Get-WufwMonitorDetailInfo {
@@ -6914,6 +6968,52 @@ function Invoke-WufwSelfTest {
             $script:HistoryDir = $antigo
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
+    }
+    Test-Case 'dns reverso: timeout nao vira "sem nome" definitivo' {
+        # Timeout significa "nao respondeu a tempo", nao "nao tem nome". A
+        # primeira consulta de um processo e a mais lenta (o resolvedor
+        # inicializa) e chegava a estourar o prazo: gravar isso como negativo
+        # escondia por minutos enderecos que resolvem em 20ms.
+        $script:WufwDnsCache = @{}
+        # Timeout de 40s atras: TTL de timeout e 30s, entao tem de reconsultar.
+        $script:WufwDnsCache['203.0.113.1'] = @{ Name = $null; At = (Get-Date).AddSeconds(-40); Timeout = $true }
+        # Negativo real de 40s atras: TTL e 5min, tem de usar o cache.
+        $script:WufwDnsCache['203.0.113.2'] = @{ Name = $null; At = (Get-Date).AddSeconds(-40); Timeout = $false }
+        # Positivo antigo dentro do TTL de 60min: usa cache, sem consulta.
+        $script:WufwDnsCache['203.0.113.3'] = @{ Name = 'host.exemplo'; At = (Get-Date).AddMinutes(-30); Timeout = $false }
+
+        $sw2 = [Diagnostics.Stopwatch]::StartNew()
+        $n2 = Get-WufwReverseDns -Ip '203.0.113.2' -TimeoutMs 1500
+        $sw2.Stop()
+        $sw3 = [Diagnostics.Stopwatch]::StartNew()
+        $n3 = Get-WufwReverseDns -Ip '203.0.113.3' -TimeoutMs 1500
+        $sw3.Stop()
+
+        $negativoDoCache = ($null -eq $n2) -and ($sw2.ElapsedMilliseconds -lt 100)
+        $positivoDoCache = ($n3 -eq 'host.exemplo') -and ($sw3.ElapsedMilliseconds -lt 100)
+        # O timeout expirado tem de sair do cache e ser reconsultado: a marca e
+        # a entrada ter sido reescrita com carimbo novo.
+        [void](Get-WufwReverseDns -Ip '203.0.113.1' -TimeoutMs 1)
+        $reconsultou = ([datetime]$script:WufwDnsCache['203.0.113.1'].At) -gt (Get-Date).AddSeconds(-5)
+
+        # Entrada no formato antigo (string pura) nao pode quebrar.
+        $script:WufwDnsCache['203.0.113.4'] = 'legado.exemplo'
+        $legado = (Get-WufwReverseDns -Ip '203.0.113.4') -eq 'legado.exemplo'
+
+        $script:WufwDnsCache = @{}
+        $negativoDoCache -and $positivoDoCache -and $reconsultou -and $legado
+    }
+    Test-Case 'dns reverso: endereco sem PTR util nao gasta consulta' {
+        # Multicast/broadcast/link-local nao tem PTR e cada tentativa custa o
+        # timeout inteiro -- em lote, esvaziaria o orcamento do endpoint.
+        (Test-WufwResolvableAddress '8.8.8.8') -and
+        (Test-WufwResolvableAddress '192.168.15.1') -and
+        (Test-WufwResolvableAddress '127.0.0.1') -and
+        -not (Test-WufwResolvableAddress '239.255.255.250') -and
+        -not (Test-WufwResolvableAddress '255.255.255.255') -and
+        -not (Test-WufwResolvableAddress '169.254.1.1') -and
+        -not (Test-WufwResolvableAddress '') -and
+        -not (Test-WufwResolvableAddress 'nao-e-ip')
     }
     Test-Case 'beacon: pega cadencia regular e ignora o resto' {
         # A politica de saida e allow e nada distinguia 443 para a Microsoft de

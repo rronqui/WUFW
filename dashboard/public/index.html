@@ -224,6 +224,10 @@
                       <div class="alert-text" x-text="a.text"></div>
                       <div class="alert-meta">
                         <span x-show="a.source" class="mono" x-text="a.source"></span>
+                        <!-- Saber que o atacante é 'scanner.shadowserver.org'
+                             ou um host residencial muda a resposta. -->
+                        <span class="alert-dns" x-show="$store.dns.nome(a.source)"
+                              x-text="$store.dns.nome(a.source)"></span>
                         <span x-show="a.evidence" x-text="a.evidence + ' evidências'"></span>
                         <span class="alert-ttl" x-show="a.remaining" x-text="a.remaining + 's restantes'"></span>
                       </div>
@@ -433,7 +437,7 @@
                       <template x-for="(row, i) in filteredRows" :key="i">
                         <tr :class="rowClass(row)" @click="selectRow(i)" @dblclick="openDetail(row)" tabindex="0"
                             @keydown.enter="openDetail(row)" :aria-selected="$store.traffic.selected === i">
-                          <td x-text="rowLabel(row)"></td>
+                          <td x-text="rowLabelComNome(row)"></td>
                           <td x-text="row.total"></td>
                           <td class="cell-allow" x-text="row.allowed ?? row.allow ?? 0"></td>
                           <td class="cell-drop" x-text="row.dropped ?? row.drop ?? 0"></td>
@@ -1046,12 +1050,22 @@
     <div class="drawer-body" x-show="$store.traffic.detailInfo">
       <div class="detail-row">
         <span class="detail-label">Origem</span>
-        <span class="mono" x-text="$store.traffic.detail?.src ?? ''"></span>
+        <span class="detail-addr">
+          <span class="mono" x-text="$store.traffic.detail?.src ?? ''"></span>
+          <!-- O nome reverso é a atribuição que o IP sozinho não dá:
+               "ec2-...compute.amazonaws.com" já diz de quem é. -->
+          <span class="detail-dns" x-show="$store.dns.nome($store.traffic.detail?.src)"
+                x-text="$store.dns.nome($store.traffic.detail?.src)"></span>
+        </span>
         <span x-show="$store.traffic.detailInfo?.srcClass" class="badge" :class="addressClassBadge($store.traffic.detailInfo?.srcClass)" x-text="$store.traffic.detailInfo?.srcClass"></span>
       </div>
       <div class="detail-row">
         <span class="detail-label">Destino</span>
-        <span class="mono" x-text="$store.traffic.detail?.dst ?? ''"></span>
+        <span class="detail-addr">
+          <span class="mono" x-text="$store.traffic.detail?.dst ?? ''"></span>
+          <span class="detail-dns" x-show="$store.dns.nome($store.traffic.detail?.dst)"
+                x-text="$store.dns.nome($store.traffic.detail?.dst)"></span>
+        </span>
         <span x-show="$store.traffic.detailInfo?.dstClass" class="badge" :class="addressClassBadge($store.traffic.detailInfo?.dstClass)" x-text="$store.traffic.detailInfo?.dstClass"></span>
       </div>
       <div class="detail-row">
