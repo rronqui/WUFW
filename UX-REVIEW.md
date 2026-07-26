@@ -80,6 +80,15 @@ sua informação pede, sob uma navegação lateral persistente.
   Afrouxar é crítico, endurecer é informativo. A chave do retrato não inclui o
   processo: portas compartilhadas (mDNS 5353) têm vários donos e a enumeração
   devolve um qualquer, o que geraria mudança fantasma a cada amostra.
+- `Tráfego` ganhou **saídas com cadência regular**. Numa estação a política de
+  saída é `allow` e nada distinguia 443 para a Microsoft de 443 para um C2. O
+  sinal é o coeficiente de variação dos intervalos entre conexões ao mesmo
+  destino: tráfego humano é irregular, canal de comando bate o ponto. O painel
+  **não afirma que é C2** — atualizador, telemetria e keepalive também são
+  metronômicos; entrega "padrão regular" e a decisão é do operador. Rotular de
+  ataque geraria desconfiança no painel inteiro no primeiro falso positivo.
+  Rajada, multicast, tráfego bloqueado, entrada e amostra insuficiente são
+  descartados; a cor sobe com a regularidade, não com uma severidade inventada.
 - `Histórico` ganhou **eventos de segurança no período**. Os alertas já eram
   gravados em cada tick, mas nunca eram lidos de volta: viviam ~2 min na Visão
   geral e sumiam sem deixar registro — quem saiu da frente da tela não tinha

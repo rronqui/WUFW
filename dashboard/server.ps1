@@ -105,6 +105,8 @@ function New-WufwDashboardShared {
         _histAccum    = [Collections.Generic.List[object]]::new()
         _histLastFlush = $null
         _postLast      = $null
+        _beaconLast    = $null
+        Beacons        = @()
         _histDay      = $null
     })
 }
@@ -219,7 +221,8 @@ function New-WufwWsTrafficMessage {
     param(
         [hashtable]$Summary,
         [int[]]$Sparkline = @(),
-        [double]$EffectiveSeconds = 60
+        [double]$EffectiveSeconds = 60,
+        $Beacons = @()
     )
 
     $total   = [int]$Summary.Total
@@ -267,6 +270,9 @@ function New-WufwWsTrafficMessage {
         noPortCount = [int]$Summary.NoPortCount
         lastEventAge = $lastEventAge
         sparkline  = @($Sparkline)
+        # Cadência regular de saída: calculada sobre o buffer da sessão, não
+        # sobre a janela — um beacon de 60s precisa de minutos para revelar-se.
+        beacons    = @($Beacons)
     }
 
     $msg = [ordered]@{
@@ -1538,7 +1544,20 @@ function Invoke-WufwDashboardTick {
     if ($Shared.Clients.Count -eq 0) { return }
 
     # Broadcast traffic
-    $msg = New-WufwWsTrafficMessage -Summary $summary -Sparkline @($sparkBuffer.ToArray()) -EffectiveSeconds $windowSeconds
+    # Beacons: O(n log n) sobre o buffer inteiro da sessão, então throttled.
+    # A janela visível é curta demais para revelar cadência de minutos.
+    if ($null -eq $Shared['_beaconLast']) { $Shared['_beaconLast'] = $now.AddMinutes(-5) }
+    if (($now - [DateTimeOffset]$Shared['_beaconLast']).TotalSeconds -ge 60) {
+        $Shared['_beaconLast'] = $now
+        try {
+            if (Get-Command -Name 'Get-WufwBeaconCandidates' -ErrorAction SilentlyContinue) {
+                $Shared.Beacons = @(Get-WufwBeaconCandidates -Entries @($Shared.Buffer))
+            }
+        } catch { $Shared.Beacons = @() }
+    }
+
+    $msg = New-WufwWsTrafficMessage -Summary $summary -Sparkline @($sparkBuffer.ToArray()) `
+        -EffectiveSeconds $windowSeconds -Beacons @($Shared.Beacons)
     Send-WufwWsBroadcast -Shared $Shared -Message $msg
 
     # Broadcast state

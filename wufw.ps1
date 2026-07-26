@@ -4928,6 +4928,75 @@ function Get-WufwMonitorAlerts {
     return @($alerts.ToArray())
 }
 
+function Get-WufwBeaconCandidates {
+    <#
+    .SYNOPSIS
+        Saídas permitidas com cadência regular demais para serem humanas.
+    .DESCRIPTION
+        Tráfego dirigido por pessoa é irregular; canal de comando bate o ponto.
+        O sinal é o coeficiente de variação dos intervalos entre conexões para
+        o mesmo destino:porta — perto de zero significa metronômico.
+
+        Deliberadamente NÃO chamamos isto de C2. Atualizador, telemetria e
+        keepalive também são metronômicos; o que a função entrega é "padrão
+        regular", e a decisão é do operador. Rotular de ataque geraria
+        desconfiança no painel inteiro no primeiro falso positivo.
+
+        Só ENTRADA permitida e de SAÍDA: um beacon bloqueado não alcançou nada,
+        e a cadência de quem bate na porta já é coberta por bruteforce/portscan.
+    #>
+    param(
+        $Entries,
+        [int]$MinSamples = 8,
+        [double]$MaxCv = 0.22,
+        [int]$MinIntervalSec = 5
+    )
+    $saidas = @(@($Entries) | Where-Object {
+        $_.Action -eq 'ALLOW' -and $_.Path -eq 'SEND' -and $_.DstIp -and $_.Time
+    })
+    if ($saidas.Count -lt $MinSamples) { return @() }
+
+    $out = New-Object System.Collections.ArrayList
+    foreach ($g in @($saidas | Group-Object { "$($_.DstIp)|$($_.DstPort)" })) {
+        if ($g.Count -lt $MinSamples) { continue }
+        $classe = Get-WufwAddressClass "$($g.Group[0].DstIp)"
+        # Multicast/broadcast são periódicos por natureza (mDNS, SSDP): sinalizar
+        # seria ruído garantido.
+        if ($classe -in @('multicast', 'broadcast', 'loopback', 'link-local')) { continue }
+
+        $tempos = @($g.Group | ForEach-Object { [DateTimeOffset]$_.Time } | Sort-Object)
+        $intervalos = New-Object System.Collections.ArrayList
+        for ($i = 1; $i -lt $tempos.Count; $i++) {
+            [void]$intervalos.Add(($tempos[$i] - $tempos[$i - 1]).TotalSeconds)
+        }
+        if ($intervalos.Count -lt ($MinSamples - 1)) { continue }
+        $media = ($intervalos | Measure-Object -Average).Average
+        # Rajada não é batida de ponto: sessão normal abre várias conexões em
+        # sequência e isso também tem CV baixo.
+        if ($media -lt $MinIntervalSec) { continue }
+
+        $soma = 0.0
+        foreach ($d in $intervalos) { $soma += [Math]::Pow($d - $media, 2) }
+        $desvio = [Math]::Sqrt($soma / $intervalos.Count)
+        $cv = if ($media -gt 0) { $desvio / $media } else { [double]::MaxValue }
+        if ($cv -gt $MaxCv) { continue }
+
+        [void]$out.Add([ordered]@{
+            dst = "$($g.Group[0].DstIp)"; port = "$($g.Group[0].DstPort)"
+            proto = "$(Normalize-WufwLogProtocol $g.Group[0].Protocol)"
+            app = "$($g.Group[0].Application)"
+            samples = $g.Count
+            intervalSec = [Math]::Round($media, 1)
+            cv = [Math]::Round($cv, 3)
+            firstSeen = $tempos[0].ToString('o')
+            lastSeen = $tempos[$tempos.Count - 1].ToString('o')
+            addressClass = $classe
+        })
+    }
+    # Mais regular primeiro: é o que merece o olhar antes.
+    return @($out | Sort-Object @{ Expression = { [double]$_.cv } })
+}
+
 function Get-WufwNewExternalSources {
     param($Entries, [hashtable]$Known)
     $found = New-Object System.Collections.ArrayList
@@ -6845,6 +6914,50 @@ function Invoke-WufwSelfTest {
             $script:HistoryDir = $antigo
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
+    }
+    Test-Case 'beacon: pega cadencia regular e ignora o resto' {
+        # A politica de saida e allow e nada distinguia 443 para a Microsoft de
+        # 443 para um C2. O sinal e o coeficiente de variacao dos intervalos.
+        # Os casos NEGATIVOS sao o que importa: um falso positivo aqui destroi a
+        # confianca no painel inteiro.
+        $base = [DateTimeOffset]::UtcNow.AddMinutes(-40)
+        $mk = {
+            param($t, $dst, $port, $act = 'ALLOW', $path = 'SEND')
+            [pscustomobject]@{
+                Time = $t; Action = $act; Path = $path; Protocol = 'TCP'
+                SrcIp = '10.0.0.2'; SrcPort = 50000; DstIp = $dst; DstPort = $port
+                Application = 'x.exe'
+            }
+        }
+        $ev = New-Object System.Collections.ArrayList
+        $r = [Random]::new(3)
+        for ($i = 0; $i -lt 15; $i++) { [void]$ev.Add((& $mk $base.AddSeconds(60 * $i) '203.0.113.50' 443)) }
+        for ($i = 0; $i -lt 15; $i++) { [void]$ev.Add((& $mk $base.AddSeconds(90 * $i + $r.Next(-3, 4)) '198.51.100.7' 8443)) }
+        $acc = 0
+        for ($i = 0; $i -lt 15; $i++) { $acc += $r.Next(2, 400); [void]$ev.Add((& $mk $base.AddSeconds($acc) '142.250.79.14' 443)) }
+        for ($i = 0; $i -lt 15; $i++) { [void]$ev.Add((& $mk $base.AddSeconds($i) '151.101.1.140' 443)) }
+        for ($i = 0; $i -lt 15; $i++) { [void]$ev.Add((& $mk $base.AddSeconds(45 * $i) '203.0.113.99' 4444 'DROP')) }
+        for ($i = 0; $i -lt 15; $i++) { [void]$ev.Add((& $mk $base.AddSeconds(30 * $i) '239.255.255.250' 1900)) }
+        for ($i = 0; $i -lt 5; $i++)  { [void]$ev.Add((& $mk $base.AddSeconds(60 * $i) '203.0.113.77' 53)) }
+        # Entrada regular nao e beacon de saida: bruteforce/portscan ja cobrem.
+        for ($i = 0; $i -lt 15; $i++) { [void]$ev.Add((& $mk $base.AddSeconds(60 * $i) '203.0.113.60' 445 'ALLOW' 'RECEIVE')) }
+
+        $b = @(Get-WufwBeaconCandidates -Entries @($ev.ToArray()))
+        $achou = @($b.dst)
+        $positivos = ($achou -contains '203.0.113.50') -and ($achou -contains '198.51.100.7')
+        $negativos = -not (
+            ($achou -contains '142.250.79.14') -or   # irregular
+            ($achou -contains '151.101.1.140') -or   # rajada de 1s
+            ($achou -contains '203.0.113.99')  -or   # bloqueado: nao alcancou
+            ($achou -contains '239.255.255.250') -or # multicast e periodico por natureza
+            ($achou -contains '203.0.113.77')  -or   # amostras insuficientes
+            ($achou -contains '203.0.113.60')        # entrada, nao saida
+        )
+        $exato = @($b | Where-Object { $_.dst -eq '203.0.113.50' })[0]
+        # Mais regular primeiro.
+        $ordemOk = ("$($b[0].dst)" -eq '203.0.113.50')
+        $positivos -and $negativos -and ($b.Count -eq 2) -and
+        ([double]$exato.cv -le 0.001) -and ([int]$exato.intervalSec -eq 60) -and $ordemOk
     }
     Test-Case 'postura: retrato ignora socket efemero de cliente' {
         # UDP nao tem estado 'listen': Get-NetUDPEndpoint devolve TODO socket,

@@ -293,7 +293,7 @@ function clearChart(chart) {
 document.addEventListener('alpine:init', () => {
   Alpine.store('ws', { connected: false, elevated: null, reconnectIn: 0, source: 'file', sourceReason: null });
   Alpine.store('traffic', {
-    summary: null, alerts: [], blindSpots: [], context: '',
+    summary: null, alerts: [], blindSpots: [], context: '', beacons: [],
     mode: 'flows', selected: -1, detail: null, detailInfo: null,
     detailOpen: false,
     paused: false, dropsOnly: false, allowsOnly: false, showNoise: false,
@@ -431,6 +431,7 @@ function wsDispatch(msg) {
         t.summary = msg.data;
         t.sparkline = msg.data.sparkline || [];
         t.lost = msg.data.lost || 0;
+        t.beacons = msg.data.beacons || [];
         if (msg.data.flowCount >= 50000) t.capHit = true;
       }
       break;
@@ -1612,6 +1613,34 @@ function wufwRulesPanel() {
 /* ---------------------------------------------------------------------------
    AUDIT PANEL
    --------------------------------------------------------------------------- */
+function wufwBeaconPanel() {
+  return {
+    get beacons() { return Alpine.store('traffic').beacons || []; },
+
+    intervaloLegivel(s) {
+      const n = Number(s) || 0;
+      if (n < 90) return Math.round(n) + 's';
+      if (n < 5400) return (n / 60).toFixed(1).replace(/\.0$/, '') + 'min';
+      return (n / 3600).toFixed(1).replace(/\.0$/, '') + 'h';
+    },
+    // O coeficiente de variação não diz nada a quem opera; a leitura sim.
+    regularidade(cv) {
+      const v = Number(cv);
+      if (!isFinite(v)) return '—';
+      if (v <= 0.02) return 'quase exata';
+      if (v <= 0.08) return 'muito regular';
+      return 'regular';
+    },
+    faixaCv(cv) {
+      const v = Number(cv);
+      if (!isFinite(v)) return 'baixa';
+      if (v <= 0.02) return 'alta';
+      if (v <= 0.08) return 'media';
+      return 'baixa';
+    }
+  };
+}
+
 function wufwExposurePanel() {
   return {
     dados: null,

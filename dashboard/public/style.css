@@ -594,6 +594,11 @@ img { max-width: 100%; }
 .expo-risk-protegido { color: var(--success); }
 .expo-risk-local { color: var(--text-muted); }
 .expo-risk-efemero { color: var(--text-muted); font-style: italic; }
+/* Cadência: a cor sobe com a REGULARIDADE (o que merece olhar), não com uma
+   severidade — o painel não afirma que é ataque. */
+.beacon-cv-alta  { color: var(--danger); border-color: var(--danger); }
+.beacon-cv-media { color: var(--warning); border-color: var(--warning); }
+.beacon-cv-baixa { color: var(--text-secondary); }
 /* Uma porta exposta tem de saltar da tabela sem depender de ler a coluna. */
 .expo-row-exposto { background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .expo-fix { margin-left: 8px; }

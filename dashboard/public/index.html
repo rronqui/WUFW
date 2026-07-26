@@ -462,6 +462,53 @@
         </div>
       </section>
 
+      <!-- Saída é onde mora o risco numa estação: a política é allow e nada
+           distinguia 443 para a Microsoft de 443 para um C2. -->
+      <section x-show="view === 'traffic'" x-cloak x-data="wufwBeaconPanel()" aria-label="Cadência de saída">
+        <div class="card" x-show="beacons.length > 0">
+          <div class="card-header">
+            <h2>Saídas com cadência regular</h2>
+            <span class="badge badge-warning" x-text="beacons.length + ' destino(s)'"></span>
+          </div>
+          <div class="card-body">
+            <p class="card-note">
+              Conexões de saída para o mesmo destino em intervalos regulares demais para
+              serem humanas. <strong>Não é acusação de C2</strong> — atualizador, telemetria
+              e keepalive também batem o ponto. É o que merece um olhar.
+            </p>
+            <div class="table-wrap table-wrap-sm">
+              <table class="data-table" aria-label="Destinos com cadência regular">
+                <thead>
+                  <tr>
+                    <th scope="col">Destino</th>
+                    <th scope="col">Programa</th>
+                    <th scope="col">Intervalo</th>
+                    <th scope="col">Regularidade</th>
+                    <th scope="col">Amostras</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="(b, i) in beacons" :key="i">
+                    <tr>
+                      <td class="mono" x-text="hostPorta(b.dst, b.port) + '/' + (b.proto || '')"></td>
+                      <td :title="b.app || ''" x-text="b.app ? nomeDoPrograma(b.app) : '—'"></td>
+                      <td x-text="intervaloLegivel(b.intervalSec)"></td>
+                      <td>
+                        <!-- Quanto mais regular, mais merece olhar: a escala de
+                             cor sobe com a suspeita, não com a severidade. -->
+                        <span class="expo-tag" :class="'beacon-cv-' + faixaCv(b.cv)"
+                              x-text="regularidade(b.cv)"></span>
+                      </td>
+                      <td x-text="b.samples"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- ==================== HISTÓRICO ==================== -->
       <section x-show="view === 'history'" x-cloak x-data="wufwHistoryPanel()" id="panel-history" aria-label="Histórico">
         <div class="card">
