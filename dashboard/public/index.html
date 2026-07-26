@@ -225,8 +225,8 @@
                                 :aria-label="'Ver o tráfego bloqueado de ' + a.source">Ver evidência</button>
                         <button class="btn-small" @click="copiarBloqueio(a)"
                                 :title="comandoDeBloqueio(a)"
-                                :aria-label="'Copiar comando para bloquear ' + a.source"
-                                x-text="copiado === (a.id || a.source) ? 'copiado ✓' : 'Copiar bloqueio'"></button>
+                                :aria-label="'Copiar comando de resposta para ' + a.source + ': ' + comandoDeBloqueio(a)"
+                                x-text="copiado === (a.id || a.source) ? 'copiado ✓' : rotuloDaAcao(a)"></button>
                       </div>
                     </div>
                   </div>
@@ -237,7 +237,7 @@
 
           <div class="card" x-data="wufwAuditPanel()">
             <div class="card-header">
-              <h2>Postura de segurança</h2>
+              <h2>Higiene da configuração</h2>
               <span class="badge" :class="scoreBadge" x-text="score !== null ? score + '/100' : '...'"></span>
             </div>
             <div class="card-body">
@@ -251,26 +251,33 @@
                   <button class="btn-small" @click="retryFailed()">Repetir</button>
                 </div>
               </template>
-              <div class="chart-area chart-small" x-ref="auditGauge" x-show="score !== null" aria-label="Score de segurança"></div>
-              <div class="audit-list" x-show="issues.length > 0">
-                <template x-for="(item, i) in issues.slice(0, 4)" :key="item.id || i">
-                  <div class="audit-item" :class="'audit-' + (item.level || 'ok')">
-                    <span class="audit-icon" aria-hidden="true" x-text="item.level === 'ok' ? '&#x2705;' : item.level === 'warn' ? '&#x26A0;' : '&#x274C;'"></span>
-                    <div class="audit-content">
-                      <div class="audit-name" x-text="item.name || item.category || ''"></div>
-                      <div class="audit-message" x-text="item.message"></div>
-                    </div>
+              <!-- Sem esta ressalva, um 100/100 verde ao lado de um alerta de
+                   força bruta ativo lê-se como "está tudo bem". O score avalia
+                   as regras declaradas, não o que está acontecendo na rede. -->
+              <p class="card-note">Avalia as regras declaradas. Não reflete ataques em curso — veja Alertas.</p>
+              <!-- Medidor à esquerda e conteúdo à direita: empilhados, sobrava
+                   um vão de ~180px que reabria o desequilíbrio da grade. -->
+              <div class="audit-split" x-show="score !== null">
+                <div class="chart-area chart-small" x-ref="auditGauge" aria-label="Score de higiene da configuração"></div>
+                <div class="audit-body">
+                  <div class="audit-list" x-show="issues.length > 0">
+                    <template x-for="(item, i) in issues.slice(0, 3)" :key="item.id || i">
+                      <div class="audit-item" :class="'audit-' + (item.level || 'ok')">
+                        <span class="audit-icon" aria-hidden="true" x-text="item.level === 'ok' ? '&#x2705;' : item.level === 'warn' ? '&#x26A0;' : '&#x274C;'"></span>
+                        <div class="audit-content">
+                          <div class="audit-name" x-text="item.name || item.category || ''"></div>
+                          <div class="audit-message" x-text="item.message"></div>
+                        </div>
+                      </div>
+                    </template>
                   </div>
-                </template>
-              </div>
-              <button class="btn-small btn-block" x-show="issues.length > 4" @click="setView('audit')"
-                      x-text="'Ver os ' + issues.length + ' itens da auditoria'"></button>
-              <template x-if="!$store.api.errors.audit && auditData && issues.length === 0">
-                <div class="empty-state">
-                  <div class="empty-icon" aria-hidden="true">&#x2705;</div>
-                  <div>Nenhum problema detectado</div>
+                  <button class="btn-small btn-block" x-show="issues.length > 3" @click="setView('audit')"
+                          x-text="'Ver os ' + issues.length + ' itens'"></button>
+                  <template x-if="!$store.api.errors.audit && auditData && issues.length === 0">
+                    <p class="audit-ok-line">Nenhum problema de configuração nas <span x-text="$store.status.rules.length"></span> regras declaradas.</p>
+                  </template>
                 </div>
-              </template>
+              </div>
             </div>
           </div>
         </div>
@@ -428,8 +435,10 @@
                      que a tabela lista. Antes o painel dizia "31 eventos" sobre
                      uma tabela somando 12, sem explicar os 19 que faltavam. -->
                 <div class="table-footer table-reconcile" x-show="reconciliacao">
-                  <span class="reconcile-total" x-text="(reconciliacao?.total ?? 0) + ' evento(s) na janela'"></span>
-                  <span class="reconcile-sep" aria-hidden="true">=</span>
+                  <span class="reconcile-total" x-text="(reconciliacao?.total ?? 0) + ' na janela'"></span>
+                  <span class="reconcile-sep" aria-hidden="true">·</span>
+                  <span x-text="(reconciliacao?.listado ?? 0) + ' listado(s)'"></span>
+                  <span class="reconcile-sep" aria-hidden="true">·</span>
                   <span x-text="reconciliacao?.texto"></span>
                   <button class="btn-text btn-small" x-show="!$store.traffic.showNoise && ($store.traffic.summary?.noise ?? 0) > 0"
                           @click="$store.traffic.showNoise = true; sendView()">mostrar ruído</button>
@@ -532,7 +541,9 @@
                   <button class="rule-header" @click="toggleRule(i)" :aria-expanded="expandedRule === i">
                     <span class="rule-index" x-text="'#' + (r.index || i + 1)"></span>
                     <span class="badge" :class="r.action === 'allow' ? 'badge-success' : 'badge-danger'" x-text="r.action"></span>
-                    <span class="rule-text mono" x-text="r.text"></span>
+                    <!-- O texto da regra já começa pela ação; repeti-la ao lado
+                         do selo era redundância visual em todas as linhas. -->
+                    <span class="rule-text mono" x-text="r.text.replace(new RegExp('^' + r.action + '\s+'), '')"></span>
                     <span x-show="r.expiresAt" class="badge badge-warning" x-text="formatExpiry(r.expiresAt)"></span>
                     <span class="rule-expand" aria-hidden="true" x-text="expandedRule === i ? '▲' : '▼'"></span>
                   </button>
@@ -623,11 +634,13 @@
                 </tbody>
               </table>
             </div>
-            <div class="pagination" x-show="totalPages > 1">
-              <button class="btn-small" @click="page = Math.max(1, page - 1)" :disabled="page <= 1" aria-label="Página anterior">&lt;</button>
-              <span x-text="page + ' / ' + totalPages"></span>
-              <button class="btn-small" @click="page = Math.min(totalPages, page + 1)" :disabled="page >= totalPages" aria-label="Próxima página">&gt;</button>
-            </div>
+          </div>
+          <!-- Fora do card-body: com max-height e rolagem interna, a paginação
+               ficava enterrada no fim do scroll e o operador nunca a via. -->
+          <div class="pagination card-footer-bar" x-show="totalPages > 1">
+            <button class="btn-small" @click="page = Math.max(1, page - 1)" :disabled="page <= 1" aria-label="Página anterior">&lt;</button>
+            <span x-text="'Página ' + page + ' de ' + totalPages"></span>
+            <button class="btn-small" @click="page = Math.min(totalPages, page + 1)" :disabled="page >= totalPages" aria-label="Próxima página">&gt;</button>
           </div>
         </div>
       </section>
@@ -656,16 +669,18 @@
                 <div>Carregando auditoria...</div>
               </div>
             </template>
-            <template x-if="auditData && issues.length === 0">
-              <div class="empty-state">
-                <div class="empty-icon" aria-hidden="true">&#x2705;</div>
-                <div>Nenhum problema detectado</div>
-                <div class="empty-hint">Diagnóstico completo na CLI: <code>wufw doctor --deep</code></div>
-              </div>
-            </template>
+            <p class="card-note">Avalia a higiene das regras declaradas. Ataques em curso aparecem em Alertas, na Visão geral.</p>
             <div class="audit-split" x-show="score !== null">
-              <div class="chart-area chart-small" x-ref="auditGauge" aria-label="Score de segurança"></div>
-              <div class="audit-list" x-show="issues.length > 0">
+              <div class="chart-area chart-small" x-ref="auditGauge" aria-label="Score de higiene da configuração"></div>
+              <div class="audit-body">
+                <template x-if="auditData && issues.length === 0">
+                  <div class="empty-state empty-state-flush">
+                    <div class="empty-icon" aria-hidden="true">&#x2705;</div>
+                    <div>Nenhum problema de configuração</div>
+                    <div class="empty-hint">Diagnóstico completo na CLI: <code>wufw doctor --deep</code></div>
+                  </div>
+                </template>
+                <div class="audit-list" x-show="issues.length > 0">
                 <template x-for="(item, i) in issues" :key="item.id || i">
                   <div class="audit-item" :class="'audit-' + (item.level || 'ok')">
                     <span class="audit-icon" aria-hidden="true" x-text="item.level === 'ok' ? '&#x2705;' : item.level === 'warn' ? '&#x26A0;' : '&#x274C;'"></span>
@@ -675,6 +690,7 @@
                     </div>
                   </div>
                 </template>
+                </div>
               </div>
             </div>
           </div>

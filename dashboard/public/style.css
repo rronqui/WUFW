@@ -973,3 +973,19 @@ button.kpi:hover { border-color: var(--accent); }
 /* Ações do alerta: detecção -> evidência -> correção, sem sair da tela. */
 .alert-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .alert-actions .btn-small { background: var(--bg-card); }
+
+/* Ressalva de escopo: o score é de configuração, não de ameaça em curso. */
+.card-note { font-size: var(--fs-xs); color: var(--text-muted); margin-bottom: 10px; }
+.audit-body { min-width: 0; }
+.empty-state-flush { padding: 8px 0; text-align: left; }
+.empty-state-flush .empty-icon { font-size: var(--fs-xl); margin-bottom: 4px; }
+
+/* Barra fixa no rodapé do card, fora da área com rolagem interna. */
+.card-footer-bar {
+  border-top: 1px solid var(--border);
+  padding: 8px 16px; flex-shrink: 0;
+  display: flex; align-items: center; gap: 10px; justify-content: center;
+}
+
+/* Resultado da auditoria em linha, ao lado do medidor. */
+.audit-ok-line { font-size: var(--fs-sm); color: var(--text-secondary); }

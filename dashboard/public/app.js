@@ -184,6 +184,22 @@ function chartFontPx() {
   return Math.max(12, Math.round(rem * raiz));
 }
 
+function echartsThemeBase() {
+  const cs2 = getComputedStyle(document.documentElement);
+  const v = (n, f) => cs2.getPropertyValue(n).trim() || f;
+  const fs = chartFontPx();
+  return {
+    backgroundColor: 'transparent',
+    textStyle: { color: v('--text-secondary', '#94a3b8'), fontSize: fs },
+    tooltip: {
+      backgroundColor: v('--bg-secondary', '#1e293b'),
+      borderColor: v('--border', '#334155'),
+      textStyle: { color: v('--text-primary', '#f1f5f9'), fontSize: fs }
+    },
+    legend: { textStyle: { color: v('--text-secondary', '#94a3b8'), fontSize: fs } }
+  };
+}
+
 function echartsTheme() {
   const cs2 = getComputedStyle(document.documentElement);
   const v = (n, f) => cs2.getPropertyValue(n).trim() || f;
@@ -212,6 +228,15 @@ function makeChart(el) {
   c.setOption({ backgroundColor: 'transparent' });
   const ro = new ResizeObserver(() => c.resize());
   ro.observe(el);
+  // Um gráfico criado enquanto o contêiner está oculto nasce com 0px e
+  // continua esmagado depois — o histograma de Logs virava um borrão de 20px
+  // com os rótulos empilhados. IntersectionObserver remede assim que aparece.
+  if (typeof IntersectionObserver === 'function') {
+    const io = new IntersectionObserver((ents) => {
+      for (const e of ents) if (e.isIntersecting) { try { c.resize(); } catch {} }
+    });
+    io.observe(el);
+  }
   return c;
 }
 
@@ -684,7 +709,18 @@ function wufwApp() {
 
     comandoDeBloqueio(alerta) {
       if (!alerta || !alerta.source) return '';
+      // A resposta precisa ser proporcional ao tipo de detecção, e igual à que
+      // o texto do alerta recomenda. Força bruta numa porta pede 'limit'
+      // (limita a taxa); varredura de portas pede bloqueio da origem.
+      const porta = alerta.text && alerta.text.match(/portas+(d+)/);
+      if (alerta.kind === 'bruteforce' && porta) {
+        return 'wufw limit in from ' + alerta.source + ' to any port ' + porta[1] + ' proto tcp';
+      }
       return 'wufw deny in from ' + alerta.source + ' to any';
+    },
+
+    rotuloDaAcao(alerta) {
+      return (alerta && alerta.kind === 'bruteforce') ? 'Copiar limite' : 'Copiar bloqueio';
     },
 
     copiarBloqueio(alerta) {
@@ -960,11 +996,12 @@ function wufwTrafficPanel() {
         ports: s.otherPorts, protocols: s.otherProtocols, apps: s.otherApps
       }[this.mode] || 0;
       const partes = [];
-      partes.push(listado + ' listado(s)');
       if (ocultoRuido > 0) partes.push(ocultoRuido + ' de ruído oculto(s)');
       if (foraDoCorte > 0) partes.push(foraDoCorte + ' linha(s) além do top 20');
       if (this.mode === 'ports' && s.noPortCount > 0) partes.push(s.noPortCount + ' sem porta');
-      return { total: s.total, texto: partes.join(' · ') };
+      // Sem nada oculto, "72 = 72 listados" é tautologia: cala a linha.
+      if (partes.length === 0) return null;
+      return { total: s.total, listado, texto: partes.join(' · ') };
     },
 
     sortBy(col) {
@@ -1131,7 +1168,7 @@ function wufwTrafficPanel() {
       // duplicavam a tabela acima com legibilidade pior. O eixo Y acomoda o
       // texto e o tooltip mostra o rótulo completo.
       const full = rows.map(r => this.rowLabel(r));
-      const labels = full.map(l => (l.length > 34 ? l.slice(0, 33) + '…' : l)).reverse();
+      const labels = full.map(l => (l.length > 34 ? '…' + l.slice(-33) : l)).reverse();
       const allowData = rows.map(r => r.allowed ?? r.allow ?? 0).reverse();
       const dropData = rows.map(r => r.dropped ?? r.drop ?? 0).reverse();
       const fullRev = full.slice().reverse();
@@ -1173,8 +1210,8 @@ function wufwTrafficPanel() {
         };
       });
       this.treemapChart.setOption({
-        ...echartsTheme(),
-        tooltip: { ...echartsTheme().tooltip },
+        ...echartsThemeBase(),
+        tooltip: { ...echartsThemeBase().tooltip },
         series: [{
           type: 'treemap',
           data: data,
@@ -1192,8 +1229,8 @@ function wufwTrafficPanel() {
       if (rows.length === 0) { clearChart(this.donutChart); return; }
       const data = rows.map(r => ({ name: r.proto || r.protocol || '?', value: r.total || 0 }));
       this.donutChart.setOption({
-        ...echartsTheme(),
-        tooltip: { trigger: 'item', ...echartsTheme().tooltip },
+        ...echartsThemeBase(),
+        tooltip: { trigger: 'item', ...echartsThemeBase().tooltip },
         series: [{
           type: 'pie',
           radius: ['40%', '70%'],
@@ -1512,12 +1549,17 @@ function wufwAuditPanel() {
       const s = this.score;
       const color = s >= 80 ? '#22c55e' : s >= 50 ? '#eab308' : '#ef4444';
       this.gaugeChart.setOption({
-        ...echartsTheme(),
+        ...echartsThemeBase(),
         series: [{
           type: 'gauge',
           min: 0, max: 100,
           progress: { show: true, width: 14, itemStyle: { color } },
-          axisLine: { lineStyle: { width: 14, color: [[1, '#334155']] } },
+          startAngle: 210, endAngle: -30,
+          center: ['50%', '58%'], radius: '82%',
+          // O arco de fundo estourava o contêiner de 140px e as pontas viravam
+          // uma linha cinza atravessando o medidor. O arco de progresso já
+          // comunica a escala; o fundo era só ruído.
+          axisLine: { show: false },
           axisTick: { show: false },
           splitLine: { show: false },
           axisLabel: { show: false },
@@ -1600,7 +1642,7 @@ function wufwLogsPanel() {
         grid: { top: 10, bottom: 20, left: 10, right: 10, containLabel: true },
         xAxis: { type: 'category', data: keys, axisLabel: { fontSize: chartFontPx(), rotate: 45 } },
         yAxis: { type: 'value' },
-        series: [{ type: 'bar', data: vals, itemStyle: { color: '#38bdf8' } }]
+        series: [{ type: 'bar', data: vals, barMaxWidth: 48, itemStyle: { color: '#38bdf8' } }]
       });
     }
   };
