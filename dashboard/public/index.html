@@ -760,6 +760,12 @@
                       :aria-pressed="filtro === 'protegido'">Bloqueadas</button>
               <button class="chip" :class="filtro === 'local' ? 'chip-on' : ''" @click="filtro = 'local'"
                       :aria-pressed="filtro === 'local'">Só locais</button>
+              <!-- Fora da contagem principal, mas nunca escondidos: um serviço
+                   UDP real pode usar a faixa dinâmica de propósito. -->
+              <button class="chip" :class="filtro === 'efemero' ? 'chip-on' : ''" @click="filtro = 'efemero'"
+                      :aria-pressed="filtro === 'efemero'"
+                      title="Sockets UDP na faixa dinâmica: quase sempre cliente, não serviço"
+                      x-text="'Efêmeros (' + efemero + ')'"></button>
             </div>
 
             <div class="table-wrap" x-show="dados">
@@ -814,6 +820,41 @@
             <div class="card-footer-bar" x-show="dados">
               <span class="reconcile" x-text="rodape"></span>
             </div>
+          </div>
+        </div>
+
+        <!-- Auditoria diz se a config está sã AGORA; Histórico guarda volume.
+             Nenhum dos dois nota que apareceu uma porta nova em escuta. -->
+        <div class="card">
+          <div class="card-header">
+            <h2>O que mudou nas últimas 24h</h2>
+            <span class="badge" :class="mudancasGraves > 0 ? 'badge-danger' : (mudancas.length ? 'badge-warning' : 'badge-ok')"
+                  x-text="postura ? (mudancas.length ? mudancas.length + ' mudança(s)' : 'sem mudanças') : '...'"></span>
+          </div>
+          <div class="card-body">
+            <template x-if="postura && !postura.hasBaseline">
+              <div class="empty-state">
+                <div class="empty-icon" aria-hidden="true">&#x23F3;</div>
+                <div>Ainda sem linha de base.</div>
+                <div class="empty-hint">O primeiro retrato da postura é gravado agora; a comparação aparece a partir do próximo.</div>
+              </div>
+            </template>
+            <template x-if="postura?.hasBaseline && mudancas.length === 0">
+              <div class="empty-state">
+                <div class="empty-icon" aria-hidden="true">&#x2713;</div>
+                <div>Postura estável.</div>
+                <div class="empty-hint" x-text="'Nenhuma porta, regra ou política mudou desde ' + horaBase + '.'"></div>
+              </div>
+            </template>
+            <ul class="change-list" x-show="mudancas.length > 0">
+              <template x-for="(c, i) in mudancas" :key="i">
+                <li class="change-item" :class="'change-' + c.severity">
+                  <span class="change-dot" aria-hidden="true"></span>
+                  <span class="change-text" x-text="c.detail"></span>
+                  <span class="change-sev" x-text="rotuloSeveridade(c.severity)"></span>
+                </li>
+              </template>
+            </ul>
           </div>
         </div>
       </section>

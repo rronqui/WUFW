@@ -1615,8 +1615,21 @@ function wufwRulesPanel() {
 function wufwExposurePanel() {
   return {
     dados: null,
+    postura: null,
     carregando: false,
     filtro: 'todos',
+
+    get mudancas() { return this.postura?.changes || []; },
+    get mudancasGraves() { return this.mudancas.filter(c => c.severity === 'critical').length; },
+    get horaBase() {
+      const b = this.postura?.baseline;
+      if (!b) return '—';
+      const d = new Date(b);
+      return isNaN(d) ? '—' : d.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    },
+    rotuloSeveridade(s) {
+      return { critical: 'crítico', warning: 'atenção', info: 'informativo' }[s] || s;
+    },
 
     init() {
       this.carregar();
@@ -1630,6 +1643,7 @@ function wufwExposurePanel() {
     get exposto() { return this.dados?.counts?.exposed ?? 0; },
     get protegido() { return this.dados?.counts?.protected ?? 0; },
     get local() { return this.dados?.counts?.local ?? 0; },
+    get efemero() { return this.dados?.counts?.ephemeral ?? 0; },
 
     get visiveis() {
       const eps = this.dados?.endpoints || [];
@@ -1641,7 +1655,8 @@ function wufwExposurePanel() {
       const c = this.dados.counts || {};
       const q = this.dados.generatedAt ? new Date(this.dados.generatedAt).toLocaleTimeString() : '';
       const base = `${c.total || 0} ponto(s) de escuta · ${c.exposed || 0} exposta(s) · ` +
-                   `${c.protected || 0} bloqueada(s) pelo firewall · ${c.local || 0} só local`;
+                   `${c.protected || 0} bloqueada(s) pelo firewall · ${c.local || 0} só local` +
+                   (c.ephemeral ? ` · ${c.ephemeral} socket(s) efêmero(s) de cliente, fora da contagem` : '');
       return q ? `${base} · verificado ${q}` : base;
     },
 
@@ -1655,6 +1670,7 @@ function wufwExposurePanel() {
     rotuloRisco(e) {
       if (e.risk === 'exposto') return 'EXPOSTA';
       if (e.risk === 'protegido') return 'bloqueada';
+      if (e.risk === 'efemero') return 'socket de cliente';
       return 'sem alcance';
     },
 
@@ -1687,6 +1703,12 @@ function wufwExposurePanel() {
       } finally {
         this.carregando = false;
       }
+      // Diff de postura: consulta separada porque falhar aqui não pode apagar
+      // a tabela de exposição que já carregou.
+      try {
+        const r = await fetch('/api/posture?range=24h');
+        if (r.ok) this.postura = await r.json();
+      } catch (e) { /* card fica no estado "sem linha de base" */ }
     }
   };
 }

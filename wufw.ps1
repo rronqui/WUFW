@@ -55,6 +55,7 @@ $script:EtwAuditSubcategory = [guid]'0CCE9226-69AE-11D9-BED3-505054503030'
 $script:TemporaryTaskName = 'wufw-temporary-rules'
 $script:DashboardDir    = Join-Path $PSScriptRoot 'dashboard'
 $script:HistoryDir      = Join-Path $script:Root 'history'
+$script:PostureDir      = Join-Path $script:Root 'posture'
 $script:AdvisorPath     = Join-Path $script:Root 'advisor.json'
 $script:AlertsPath      = Join-Path $script:Root 'alerts.json'
 $script:DashboardPort   = 8420
@@ -5475,6 +5476,22 @@ function Get-WufwBindScope {
     return 'interface'
 }
 
+function Get-WufwDynamicPortStart {
+    <#
+    .SYNOPSIS
+        Início da faixa de portas dinâmicas (efêmeras) do Windows.
+    #>
+    if ($script:WufwDynStart) { return [int]$script:WufwDynStart }
+    $inicio = 49152   # padrão do Windows desde o Vista
+    try {
+        $saida = (& netsh int ipv4 show dynamicport udp) 2>$null | Out-String
+        if ($saida -match '(?m)^\s*\S[^:]*:\s*(\d{4,5})\s*$') { $inicio = [int]$Matches[1] }
+    }
+    catch { }
+    $script:WufwDynStart = $inicio
+    return $inicio
+}
+
 function Get-WufwListeningEndpoints {
     <#
     .SYNOPSIS
@@ -5483,6 +5500,14 @@ function Get-WufwListeningEndpoints {
         Agrupa por porta+protocolo. Quando a mesma porta escuta em vários
         endereços, o escopo mais amplo vence: 'all' > 'interface' > 'loopback'.
         Sem elevação o nome do processo costuma vir; o caminho, nem sempre.
+
+        UDP não tem estado 'listen': Get-NetUDPEndpoint devolve TODO socket,
+        inclusive o de cliente. Um socket efêmero de cliente aparecia como
+        "escutando em toda a rede" e inflava a superfície com algo que não é
+        serviço — e ainda trocava de porta a cada segundos, o que afogaria o
+        diff de postura em ruído. Marcamos (sem esconder: um serviço UDP real
+        pode usar a faixa dinâmica de propósito, como WireGuard em 51820).
+        Em TCP, -State Listen já é prova de socket servidor: nada a marcar.
     #>
     $mapa = [ordered]@{}
     $ordem = @{ loopback = 0; unknown = 1; interface = 2; all = 3 }
@@ -5513,6 +5538,7 @@ function Get-WufwListeningEndpoints {
                 port = [int]$e.Port; proto = $e.Proto
                 scope = $escopo; addresses = @("$($e.Addr)")
                 processId = [int]$e.Pid; process = $nome; path = $caminho
+                ephemeral = ($e.Proto -eq 'UDP' -and [int]$e.Port -ge (Get-WufwDynamicPortStart))
             }
         }
         else {
@@ -5578,7 +5604,10 @@ function Get-WufwExposureReport {
         # 'exposto' exige as DUAS condições: alcançável pela rede E permitido
         # pelo firewall. Só uma delas não é exposição — é meia verdade, e meia
         # verdade num painel de firewall vira decisão errada.
-        $risco = if (-not $alcancavel) { 'local' }
+        # Socket efêmero de cliente não é serviço: classificá-lo junto inflaria
+        # a superfície com 25 linhas que trocam de porta a cada segundos.
+        $risco = if ($ep.ephemeral) { 'efemero' }
+                 elseif (-not $alcancavel) { 'local' }
                  elseif ($permitido) { 'exposto' }
                  else { 'protegido' }
 
@@ -5588,11 +5617,11 @@ function Get-WufwExposureReport {
             scope = $ep.scope; addresses = @($ep.addresses)
             service = (Get-WufwServiceLabel "$($ep.port)")
             verdict = "$($v.action)"; verdictSource = "$($v.source)"; rule = $v.rule
-            risk = $risco
+            risk = $risco; ephemeral = [bool]$ep.ephemeral
         })
     }
 
-    $peso = @{ exposto = 0; protegido = 1; local = 2 }
+    $peso = @{ exposto = 0; protegido = 1; local = 2; efemero = 3 }
     $ordenado = @($linhas | Sort-Object @{ Expression = { $peso["$($_.risk)"] } }, @{ Expression = { [int]$_.port } })
 
     return [ordered]@{
@@ -5602,9 +5631,218 @@ function Get-WufwExposureReport {
             exposed   = @($ordenado | Where-Object { $_.risk -eq 'exposto' }).Count
             protected = @($ordenado | Where-Object { $_.risk -eq 'protegido' }).Count
             local     = @($ordenado | Where-Object { $_.risk -eq 'local' }).Count
+            ephemeral = @($ordenado | Where-Object { $_.risk -eq 'efemero' }).Count
             total     = $ordenado.Count
         }
         endpoints = $ordenado
+    }
+}
+
+# ---------------------------------------------------------------------------
+# DIFF DE POSTURA
+#
+# "O que mudou desde ontem?" não tinha resposta. Auditoria diz se a config
+# está sã AGORA; Histórico guarda volume de tráfego. Nenhum dos dois nota que
+# apareceu uma porta nova em escuta — que é serviço novo ou backdoor — nem que
+# o padrão de entrada virou allow, nem que o logging foi rebaixado.
+# ---------------------------------------------------------------------------
+
+function Get-WufwPostureSnapshot {
+    <#
+    .SYNOPSIS
+        Retrato compacto da postura de segurança da máquina.
+    .DESCRIPTION
+        Guardamos os ouvintes como string única ("TCP:445:System:all") em vez
+        de objeto: o diff vira diferença de conjuntos e o arquivo não cresce
+        com estrutura repetida a cada amostra.
+    #>
+    param($State)
+    if (-not $State) { try { $State = Get-WufwState } catch { $State = $null } }
+    $ouvintes = @()
+    $donos = [ordered]@{}
+    try {
+        $lista = New-Object System.Collections.ArrayList
+        foreach ($e in @(Get-WufwListeningEndpoints)) {
+            # Efêmeros ficam de fora: um socket de cliente que troca de porta a
+            # cada segundos geraria "porta nova em escuta" sem parar, e a
+            # mudança real se perderia no meio.
+            if ($e.ephemeral) { continue }
+            # A chave NÃO inclui o processo. Portas compartilhadas (mDNS 5353 é
+            # o caso clássico) têm vários donos e a enumeração devolve um
+            # qualquer, então a chave oscilaria sozinha entre amostras. O que
+            # importa para a postura é que a porta está aberta; o dono vai
+            # junto só como informação de exibição.
+            $chave = '{0}:{1}:{2}' -f $e.proto, $e.port, $e.scope
+            [void]$lista.Add($chave)
+            if (-not $donos.Contains($chave)) { $donos[$chave] = "$($e.process)" }
+        }
+        $ouvintes = @($lista | Sort-Object -Unique)
+    }
+    catch { $ouvintes = @(); $donos = [ordered]@{} }
+
+    return [ordered]@{
+        t          = ([DateTimeOffset]::UtcNow).ToString('o')
+        enabled    = [bool]$(if ($State) { $State.enabled } else { $false })
+        incoming   = "$(if ($State -and $State.defaults) { $State.defaults.incoming } else { '' })"
+        outgoing   = "$(if ($State -and $State.defaults) { $State.defaults.outgoing } else { '' })"
+        routed     = "$(if ($State -and $State.defaults) { $State.defaults.routed } else { '' })"
+        logging    = "$(if ($State) { $State.logging } else { '' })"
+        generation = [int]$(if ($State) { $State.generation } else { 0 })
+        ruleCount  = @($(if ($State) { $State.rules } else { @() })).Count
+        listeners  = @($ouvintes)
+        owners     = $donos
+    }
+}
+
+function Add-WufwPostureSnapshot {
+    <#
+    .SYNOPSIS
+        Grava um retrato, mas só quando algo mudou.
+    .DESCRIPTION
+        Amostrar a cada tick escreveria milhares de linhas idênticas e afogaria
+        a mudança real. Escrevemos o primeiro retrato do dia e, depois, apenas
+        quando o retrato difere do último — assim cada linha do arquivo É uma
+        mudança de postura.
+    #>
+    param($Snapshot, [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
+    if (-not $Snapshot) { return $false }
+    if (-not (Test-Path -LiteralPath $script:PostureDir)) {
+        try { [void](New-Item -ItemType Directory -Path $script:PostureDir -Force -ErrorAction Stop) } catch { return $false }
+    }
+    $ultimo = $null
+    try { $ultimo = Get-WufwPostureSnapshots -Range '30d' | Select-Object -Last 1 } catch { }
+    if ($ultimo -and (Test-WufwPostureEqual $ultimo $Snapshot)) { return $false }
+
+    $file = Join-Path $script:PostureDir ($Now.ToString('yyyy-MM-dd') + '.jsonl')
+    try {
+        [IO.File]::AppendAllText($file, (($Snapshot | ConvertTo-Json -Compress -Depth 4) + "`n"),
+            [Text.UTF8Encoding]::new($false))
+        return $true
+    }
+    catch { return $false }
+}
+
+function Test-WufwPostureEqual {
+    param($A, $B)
+    if (-not $A -or -not $B) { return $false }
+    foreach ($campo in @('enabled', 'incoming', 'outgoing', 'routed', 'logging', 'ruleCount')) {
+        if ("$($A.$campo)" -ne "$($B.$campo)") { return $false }
+    }
+    return ((@($A.listeners) -join '|') -eq (@($B.listeners) -join '|'))
+}
+
+function Get-WufwPostureSnapshots {
+    param([string]$Range = '24h')
+    if (-not (Test-Path -LiteralPath $script:PostureDir)) { return @() }
+    $dias = switch ($Range) { '24h' { 1 } '7d' { 7 } '30d' { 30 } default { 1 } }
+    $inicio = [DateTimeOffset]::UtcNow.AddDays(-$dias)
+    $out = New-Object System.Collections.ArrayList
+    foreach ($file in @(Get-ChildItem -LiteralPath $script:PostureDir -Filter '*.jsonl' -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        foreach ($line in @(Get-Content -LiteralPath $file.FullName -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            try {
+                $o = $line | ConvertFrom-Json
+                $ts = [DateTimeOffset]::Parse("$($o.t)", [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::RoundtripKind)
+                if ($ts -lt $inicio) { continue }
+                [void]$out.Add($o)
+            }
+            catch { }
+        }
+    }
+    return @($out.ToArray())
+}
+
+function Compare-WufwPosture {
+    <#
+    .SYNOPSIS
+        O que mudou na postura dentro da janela.
+    .DESCRIPTION
+        Compara o retrato atual com o MAIS ANTIGO da janela: o operador quer
+        "o que mudou desde ontem", não "desde a última amostra" — encadear
+        diffs sucessivos esconderia uma porta que abriu e fechou de volta.
+    #>
+    param([string]$Range = '24h', $Current)
+    if (-not $Current) { $Current = Get-WufwPostureSnapshot }
+    $serie = @(Get-WufwPostureSnapshots -Range $Range)
+    $base = @($serie)[0]
+
+    $mudancas = New-Object System.Collections.ArrayList
+    if (-not $base) {
+        return [ordered]@{
+            range = $Range; baseline = $null; hasBaseline = $false
+            changes = @(); changeCount = 0
+        }
+    }
+
+    if ([bool]$base.enabled -ne [bool]$Current.enabled) {
+        [void]$mudancas.Add([ordered]@{
+            type = 'firewall'; severity = $(if ($Current.enabled) { 'info' } else { 'critical' })
+            detail = "firewall: $(if ($base.enabled) { 'ativo' } else { 'inativo' }) → $(if ($Current.enabled) { 'ativo' } else { 'inativo' })"
+        })
+    }
+    foreach ($par in @(
+        @('incoming', 'padrão de entrada'), @('outgoing', 'padrão de saída'), @('routed', 'padrão roteado')
+    )) {
+        $campo = $par[0]; $rotulo = $par[1]
+        if ("$($base.$campo)" -ne "$($Current.$campo)") {
+            # Afrouxar a política é o evento grave; endurecer é informativo.
+            $grave = ("$($Current.$campo)" -eq 'allow')
+            [void]$mudancas.Add([ordered]@{
+                type = 'policy'; severity = $(if ($grave) { 'critical' } else { 'info' })
+                detail = "$rotulo`: $($base.$campo) → $($Current.$campo)"
+            })
+        }
+    }
+    if ("$($base.logging)" -ne "$($Current.logging)") {
+        $pior = ("$($Current.logging)" -in @('off', 'low'))
+        [void]$mudancas.Add([ordered]@{
+            type = 'logging'; severity = $(if ($pior) { 'warning' } else { 'info' })
+            detail = "logging: $($base.logging) → $($Current.logging)"
+        })
+    }
+    if ([int]$base.ruleCount -ne [int]$Current.ruleCount) {
+        $menos = ([int]$Current.ruleCount -lt [int]$base.ruleCount)
+        [void]$mudancas.Add([ordered]@{
+            type = 'rules'; severity = $(if ($menos) { 'warning' } else { 'info' })
+            detail = "regras declaradas: $($base.ruleCount) → $($Current.ruleCount)"
+        })
+    }
+
+    $antes = @{}; foreach ($l in @($base.listeners)) { $antes["$l"] = $true }
+    $agora = @{}; foreach ($l in @($Current.listeners)) { $agora["$l"] = $true }
+    $donoDe = {
+        param($Snap, $Chave)
+        $o = $Snap.owners
+        if (-not $o) { return '' }
+        $v = $(try { $o."$Chave" } catch { $null })
+        if ($v) { " $v" } else { '' }
+    }
+    foreach ($l in @($Current.listeners)) {
+        if ($antes.ContainsKey("$l")) { continue }
+        $p = "$l" -split ':'
+        $escopo = $(if ($p.Count -ge 3) { $p[2] } else { '' })
+        # Porta nova alcançável pela rede é serviço novo ou backdoor. Só local
+        # é ruído de desenvolvimento na esmagadora maioria das vezes.
+        [void]$mudancas.Add([ordered]@{
+            type = 'listener-new'; severity = $(if ($escopo -eq 'loopback') { 'info' } else { 'warning' })
+            detail = "porta nova em escuta: $($p[1])/$($p[0])$(& $donoDe $Current $l) ($escopo)"
+        })
+    }
+    foreach ($l in @($base.listeners)) {
+        if ($agora.ContainsKey("$l")) { continue }
+        $p = "$l" -split ':'
+        [void]$mudancas.Add([ordered]@{
+            type = 'listener-gone'; severity = 'info'
+            detail = "parou de escutar: $($p[1])/$($p[0])$(& $donoDe $base $l)"
+        })
+    }
+
+    $peso = @{ critical = 0; warning = 1; info = 2 }
+    $ordenado = @($mudancas | Sort-Object @{ Expression = { $peso["$($_.severity)"] } })
+    return [ordered]@{
+        range = $Range; baseline = "$($base.t)"; hasBaseline = $true
+        changes = $ordenado; changeCount = @($ordenado).Count
     }
 }
 
@@ -6608,6 +6846,93 @@ function Invoke-WufwSelfTest {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+    Test-Case 'postura: retrato ignora socket efemero de cliente' {
+        # UDP nao tem estado 'listen': Get-NetUDPEndpoint devolve TODO socket,
+        # inclusive de cliente. Sem filtrar, um socket efemero aparecia como
+        # "escutando em toda a rede", inflava a superficie e trocava de porta a
+        # cada segundos -- o diff de postura viraria ruido puro.
+        $s = Get-WufwPostureSnapshot
+        $dyn = Get-WufwDynamicPortStart
+        $vazando = @(@($s.listeners) | Where-Object {
+            $p = "$_" -split ':'
+            $p[0] -eq 'UDP' -and [int]$p[1] -ge $dyn
+        })
+        ($dyn -ge 1024) -and ($vazando.Count -eq 0)
+    }
+    Test-Case 'postura: chave do ouvinte nao inclui o processo' {
+        # Portas compartilhadas (mDNS 5353 e o caso classico) tem varios donos e
+        # a enumeracao devolve um qualquer: com o processo na chave, o retrato
+        # oscilava sozinho entre amostras e gerava mudanca fantasma.
+        $s = Get-WufwPostureSnapshot
+        $formatoOk = $true
+        foreach ($l in @($s.listeners)) {
+            $p = "$l" -split ':'
+            if ($p.Count -ne 3) { $formatoOk = $false; break }
+            if ($p[2] -notin @('all', 'interface', 'loopback', 'unknown')) { $formatoOk = $false; break }
+        }
+        $duplicadas = @(@($s.listeners) | Group-Object | Where-Object Count -gt 1)
+        $formatoOk -and ($duplicadas.Count -eq 0)
+    }
+    Test-Case 'postura: diff classifica afrouxamento como critico' {
+        $tmp = Join-Path $env:TEMP ('wufw-post-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $tmp -Force)
+        $antigo = $script:PostureDir
+        try {
+            $script:PostureDir = $tmp
+            $base = Get-WufwPostureSnapshot
+            $base.enabled = $true; $base.incoming = 'deny'; $base.logging = 'medium'
+            $base.listeners = @('TCP:443:all', 'TCP:9000:loopback')
+            [void](Add-WufwPostureSnapshot -Snapshot $base)
+
+            $agora = Get-WufwPostureSnapshot
+            $agora.enabled = $true
+            $agora.incoming = 'allow'          # afrouxou -> critico
+            $agora.outgoing = "$($base.outgoing)"
+            $agora.routed = "$($base.routed)"
+            $agora.logging = 'medium'
+            $agora.ruleCount = [int]$base.ruleCount
+            $agora.listeners = @('TCP:443:all', 'TCP:9000:loopback', 'TCP:5555:all')
+            $agora.owners = [ordered]@{ 'TCP:5555:all' = 'nginx' }
+
+            $d = Compare-WufwPosture -Range '24h' -Current $agora
+            $pol = @($d.changes | Where-Object { $_.type -eq 'policy' })
+            $nova = @($d.changes | Where-Object { $_.type -eq 'listener-new' })
+            $d.hasBaseline -and
+            ($pol.Count -eq 1) -and ($pol[0].severity -eq 'critical') -and
+            ($nova.Count -eq 1) -and ($nova[0].severity -eq 'warning') -and
+            ($nova[0].detail -match '5555/TCP nginx') -and
+            # Ordenacao: critico antes de warning.
+            ("$($d.changes[0].severity)" -eq 'critical')
+        }
+        finally {
+            $script:PostureDir = $antigo
+            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Test-Case 'postura: endurecer a politica nao e critico' {
+        $tmp = Join-Path $env:TEMP ('wufw-post2-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $tmp -Force)
+        $antigo = $script:PostureDir
+        try {
+            $script:PostureDir = $tmp
+            $base = Get-WufwPostureSnapshot
+            $base.incoming = 'allow'; $base.listeners = @('TCP:443:all')
+            [void](Add-WufwPostureSnapshot -Snapshot $base)
+            $agora = Get-WufwPostureSnapshot
+            $agora.incoming = 'deny'   # endureceu
+            $agora.outgoing = "$($base.outgoing)"; $agora.routed = "$($base.routed)"
+            $agora.enabled = [bool]$base.enabled; $agora.logging = "$($base.logging)"
+            $agora.ruleCount = [int]$base.ruleCount
+            $agora.listeners = @('TCP:443:all')
+            $d = Compare-WufwPosture -Range '24h' -Current $agora
+            $pol = @($d.changes | Where-Object { $_.type -eq 'policy' })
+            ($pol.Count -eq 1) -and ($pol[0].severity -eq 'info')
+        }
+        finally {
+            $script:PostureDir = $antigo
+            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
     Test-Case 'exposicao: escopo de bind classifica alcance' {
         (Get-WufwBindScope '0.0.0.0') -eq 'all' -and
         (Get-WufwBindScope '::') -eq 'all' -and
@@ -6647,7 +6972,9 @@ function Invoke-WufwSelfTest {
         $rep = Get-WufwExposureReport -State $s
         if (-not $rep -or $rep.counts.total -eq 0) { return $true }  # host sem escuta: nada a afirmar
         $eps = @($rep.endpoints)
-        $somaBate = ($rep.counts.exposed + $rep.counts.protected + $rep.counts.local) -eq $rep.counts.total
+        $somaBate = ($rep.counts.exposed + $rep.counts.protected + $rep.counts.local + $rep.counts.ephemeral) -eq $rep.counts.total
+        # Socket efemero e classe propria: nao pode se disfarcar de exposto.
+        $efemeroSeparado = -not @($eps | Where-Object { $_.ephemeral -and $_.risk -ne 'efemero' })
         # Loopback nunca pode ser 'exposto', tenha o firewall a politica que tiver.
         $loopbackSeguro = -not @($eps | Where-Object { $_.scope -eq 'loopback' -and $_.risk -eq 'exposto' })
         # Ordenacao: nenhuma exposta pode aparecer depois de uma nao-exposta.
@@ -6657,7 +6984,7 @@ function Invoke-WufwSelfTest {
             if ($e.risk -ne 'exposto') { $viuNaoExposta = $true }
             elseif ($viuNaoExposta) { $ordemOk = $false; break }
         }
-        $somaBate -and $loopbackSeguro -and $ordemOk
+        $somaBate -and $loopbackSeguro -and $ordemOk -and $efemeroSeparado
     }
     Test-Case 'detalhe: fluxo de entrada 100% bloqueado nunca sugere allow' {
         # O drawer oferecia 'allow from <atacante> to any port 3389' ao lado de

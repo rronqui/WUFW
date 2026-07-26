@@ -104,6 +104,7 @@ function New-WufwDashboardShared {
         _lastBlind    = $null
         _histAccum    = [Collections.Generic.List[object]]::new()
         _histLastFlush = $null
+        _postLast      = $null
         _histDay      = $null
     })
 }
@@ -885,6 +886,25 @@ function Invoke-WufwDashboardRoute {
                 }
                 Send-WufwJsonResponse $response (ConvertTo-Json -InputObject $expo -Depth 8 -Compress)
             }
+            elseif ($path -eq '/api/posture') {
+                if ($method -ne 'GET') { $response.StatusCode = 405; return }
+                $range = '24h'
+                if ($request.Url.Query -match '[?&]range=(24h|7d|30d)') { $range = $Matches[1] }
+                $diff = $null
+                try {
+                    if (Get-Command -Name 'Compare-WufwPosture' -ErrorAction SilentlyContinue) {
+                        $diff = Compare-WufwPosture -Range $range
+                    }
+                }
+                catch { $diff = $null }
+                if (-not $diff) {
+                    $diff = [ordered]@{
+                        range = $range; baseline = $null; hasBaseline = $false
+                        changes = @(); changeCount = 0; unavailable = $true
+                    }
+                }
+                Send-WufwJsonResponse $response (ConvertTo-Json -InputObject $diff -Depth 6 -Compress)
+            }
             elseif ($path -eq '/api/audit') {
                 if ($method -ne 'GET') { $response.StatusCode = 405; return }
                 $audit = $null
@@ -1493,6 +1513,19 @@ function Invoke-WufwDashboardTick {
         } catch { }
         $histAccum.Clear()
         $Shared['_histLastFlush'] = $now
+    }
+
+    # Retrato de postura. Enumerar portas em escuta custa centenas de ms, então
+    # não pode ir no tick; a cada 5min basta para "o que mudou desde ontem", e
+    # Add-WufwPostureSnapshot só grava quando algo de fato mudou.
+    if ($null -eq $Shared['_postLast']) { $Shared['_postLast'] = $now.AddMinutes(-10) }
+    if (($now - [DateTimeOffset]$Shared['_postLast']).TotalSeconds -ge 300) {
+        $Shared['_postLast'] = $now
+        try {
+            if (Get-Command -Name 'Add-WufwPostureSnapshot' -ErrorAction SilentlyContinue) {
+                [void](Add-WufwPostureSnapshot -Snapshot (Get-WufwPostureSnapshot -State $state) -Now $now)
+            }
+        } catch { }
     }
 
     # Notifications (toast)

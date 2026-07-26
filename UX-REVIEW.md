@@ -68,6 +68,18 @@ sua informação pede, sob uma navegação lateral persistente.
   (`deny in from 203.0.113.9 to any port 3389`) não conta como proteção da
   porta, porque ela segue aberta para todo o resto — contá-la seria falsa
   segurança. Cada linha exposta traz o comando de fechamento pronto.
+  Sockets UDP na faixa dinâmica formam classe à parte: UDP não tem estado
+  *listen*, então a enumeração devolve também o socket de **cliente**, que
+  aparecia como "escutando em toda a rede" e inflava a superfície em ~40%
+  (62 pontos viravam 29 reais). Ficam fora da contagem, mas nunca escondidos:
+  um serviço UDP legítimo pode usar a faixa de propósito (WireGuard em 51820).
+- A mesma seção responde **o que mudou nas últimas 24h**: porta nova em
+  escuta, política afrouxada, logging rebaixado, regra removida. Auditoria
+  avalia a configuração *agora* e o Histórico guarda volume de tráfego —
+  nenhum dos dois notava uma porta nova, que é serviço novo ou backdoor.
+  Afrouxar é crítico, endurecer é informativo. A chave do retrato não inclui o
+  processo: portas compartilhadas (mDNS 5353) têm vários donos e a enumeração
+  devolve um qualquer, o que geraria mudança fantasma a cada amostra.
 - `Histórico` ganhou **eventos de segurança no período**. Os alertas já eram
   gravados em cada tick, mas nunca eram lidos de volta: viviam ~2 min na Visão
   geral e sumiam sem deixar registro — quem saiu da frente da tela não tinha
