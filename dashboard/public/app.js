@@ -731,7 +731,11 @@ function wufwApp() {
       // A resposta precisa ser proporcional ao tipo de detecção, e igual à que
       // o texto do alerta recomenda. Força bruta numa porta pede 'limit'
       // (limita a taxa); varredura de portas pede bloqueio da origem.
-      const porta = alerta.text && alerta.text.match(/portas+(d+)/);
+      // O regex estava sem as barras invertidas (/portas+(d+)/): procurava
+      // "porta" + vários "s" + vários "d" literais, nunca casava, e o botão
+      // rotulado "Copiar limite" acabava copiando o 'deny' do fallback --
+      // bloqueio da origem inteira em vez do limite de taxa na porta.
+      const porta = alerta.text && alerta.text.match(/porta\s+(\d+)/);
       if (alerta.kind === 'bruteforce' && porta) {
         return 'wufw limit in from ' + alerta.source + ' to any port ' + porta[1] + ' proto tcp';
       }

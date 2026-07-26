@@ -578,6 +578,18 @@ try {
             $okVersao -and $okAviso
         } finally { Remove-Item -LiteralPath $solo -Recurse -Force -ErrorAction SilentlyContinue }
     }
+    Test-Check 'botao Copiar limite extrai a porta do alerta' {
+        # O regex estava sem barras invertidas (/portas+(d+)/): nunca casava e o
+        # botão rotulado "Copiar limite" copiava o 'deny' do fallback, bloqueando
+        # a origem inteira em vez de limitar a taxa na porta anunciada.
+        $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'
+        if (-not (Test-Path -LiteralPath $js)) { return $false }
+        $src = Get-Content -LiteralPath $js -Raw
+        if ($src -notmatch [regex]::Escape('/porta\s+(\d+)/')) { return $false }
+        # E o regex corrigido casa mesmo com o texto real do alerta.
+        $texto = "198.51.100.23 insiste na porta 3389 (72 bloqueios TCP - considere 'wufw limit')"
+        ($texto -match 'porta\s+(\d+)') -and $Matches[1] -eq '3389'
+    }
     Test-Check 'endpoints de array serializam com -InputObject' {
         # '$x | ConvertTo-Json' desenrola o array: 0 itens viram corpo VAZIO
         # (Content-Length: 0 com content-type JSON, quebrando res.json() no

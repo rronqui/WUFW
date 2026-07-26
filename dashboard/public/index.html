@@ -817,10 +817,13 @@
         <span class="detail-stat cell-drop">Drop: <strong x-text="$store.traffic.detailInfo?.dropped ?? 0"></strong></span>
       </div>
       <div x-show="$store.traffic.detailInfo?.suggestedRule" class="detail-rule">
-        <span class="detail-label">Regra sugerida</span>
-        <div class="rule-box">
+        <span class="detail-label"
+              x-text="$store.traffic.detailInfo?.suggestedLabel || 'Regra sugerida'"></span>
+        <div class="rule-box"
+             :class="'rule-box-' + ($store.traffic.detailInfo?.suggestedIntent || 'allow')">
           <code x-text="$store.traffic.detailInfo?.suggestedRule"></code>
-          <button class="btn-small btn-accent" @click="copyToClipboard($store.traffic.detailInfo?.suggestedRule)" aria-label="Copiar regra sugerida">Copiar</button>
+          <button class="btn-small btn-accent" @click="copyToClipboard($store.traffic.detailInfo?.suggestedRule)"
+                  :aria-label="'Copiar regra: ' + ($store.traffic.detailInfo?.suggestedRule || '')">Copiar</button>
         </div>
       </div>
       <div class="detail-actions">

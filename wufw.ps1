@@ -4949,6 +4949,38 @@ function ConvertTo-WufwFlowRuleText {
     return "allow out to $($Row.Dst) port $($Row.Port) proto $proto"
 }
 
+# ConvertTo-WufwFlowRuleText responde "qual regra PERMITIRIA este fluxo" — é o
+# que a TUI quer ao perguntar "o que abrir". O drawer do dashboard usava a mesma
+# resposta como "Regra sugerida" ao lado de um botão Copiar, sem olhar os
+# contadores: num fluxo de ENTRADA 100% bloqueado vindo da internet (o padrão de
+# varredura/força bruta que o painel de Alertas sinaliza logo ao lado), sugeria
+# ABRIR a porta para o atacante. A sugestão precisa seguir a evidência.
+function Get-WufwFlowSuggestion {
+    param($Row, [int]$Allowed = 0, [int]$Dropped = 0, [string]$SrcClass)
+    $proto = "$($Row.Proto)".ToLowerInvariant()
+    if ($proto -notin @('tcp', 'udp') -or -not $Row.Port) { return $null }
+
+    if ($Row.Dir -eq 'IN' -and $Dropped -gt 0 -and $Allowed -eq 0) {
+        $externa = ("$SrcClass" -in @('internet', 'cgnat/vpn'))
+        if ($externa -and $Dropped -ge 10) {
+            return [ordered]@{
+                intent = 'limit'
+                text   = "limit in from $($Row.Src) to any port $($Row.Port) proto $proto"
+                label  = 'Já bloqueado pela política. Para limitar a taxa desta origem:'
+            }
+        }
+        return [ordered]@{
+            intent = 'deny'
+            text   = "deny in from $($Row.Src) to any port $($Row.Port) proto $proto"
+            label  = 'Já bloqueado pela política. Para negar explicitamente:'
+        }
+    }
+
+    $t = ConvertTo-WufwFlowRuleText $Row
+    if (-not $t) { return $null }
+    return [ordered]@{ intent = 'allow'; text = $t; label = 'Para permitir este fluxo:' }
+}
+
 # Correlação conservadora: só aponta uma regra declarada quando o casamento é
 # provável; palavras-chave dinâmicas (LocalSubnet etc.) não são "provadas".
 function Find-WufwMatchingDeclaredRule {
@@ -6369,6 +6401,29 @@ function Invoke-WufwSelfTest {
         (ConvertTo-WufwFlowRuleText $inRow) -eq 'allow from 203.0.113.9 to any port 445 proto tcp' -and
         (ConvertTo-WufwFlowRuleText $outRow) -eq 'allow out to 1.1.1.1 port 443 proto tcp' -and
         $null -eq (ConvertTo-WufwFlowRuleText $icmpRow)
+    }
+    Test-Case 'detalhe: fluxo de entrada 100% bloqueado nunca sugere allow' {
+        # O drawer oferecia 'allow from <atacante> to any port 3389' ao lado de
+        # um botão Copiar para um fluxo de força bruta 0 allow / 48 drop --
+        # abriria a porta para a origem que o painel de Alertas acabara de
+        # sinalizar. A sugestão tem de seguir os contadores.
+        $atacante = @{ Src='198.51.100.23'; Dst='192.168.15.10'; Port='3389'; Proto='TCP'; Dir='IN' }
+        $bruta = Get-WufwFlowSuggestion -Row $atacante -Allowed 0 -Dropped 48 -SrcClass 'internet'
+        $poucos = Get-WufwFlowSuggestion -Row $atacante -Allowed 0 -Dropped 3 -SrcClass 'rede local'
+        # Fluxo que de fato passa continua recebendo a regra de permissão.
+        $ok = Get-WufwFlowSuggestion -Row $atacante -Allowed 20 -Dropped 0 -SrcClass 'rede local'
+        $saida = @{ Src='10.0.0.2'; Dst='1.1.1.1'; Port='443'; Proto='TCP'; Dir='OUT' }
+        $out = Get-WufwFlowSuggestion -Row $saida -Allowed 0 -Dropped 5 -SrcClass 'rede local'
+
+        $bruta.intent -eq 'limit' -and
+        $bruta.text -eq 'limit in from 198.51.100.23 to any port 3389 proto tcp' -and
+        $poucos.intent -eq 'deny' -and
+        $poucos.text -eq 'deny in from 198.51.100.23 to any port 3389 proto tcp' -and
+        $ok.intent -eq 'allow' -and
+        $ok.text -eq 'allow from 198.51.100.23 to any port 3389 proto tcp' -and
+        # Saída bloqueada é escolha do usuário, não ataque: segue sendo 'allow'.
+        $out.intent -eq 'allow' -and
+        $bruta.label -and $poucos.label -and $ok.label
     }
     Test-Case 'monitor: correlação aponta regra declarada e não prova palavra-chave' {
         $state = New-WufwDefaultState

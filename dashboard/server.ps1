@@ -535,13 +535,18 @@ function Invoke-WufwWsHandleMessage {
                                 $detail.data.ruleText = "$($match.Text)"
                             }
                             $suggest = $null
-                            if (Get-Command -Name 'ConvertTo-WufwFlowRuleText' -ErrorAction SilentlyContinue) {
-                                $suggest = ConvertTo-WufwFlowRuleText ([pscustomobject]@{
+                            if (Get-Command -Name 'Get-WufwFlowSuggestion' -ErrorAction SilentlyContinue) {
+                                $suggest = Get-WufwFlowSuggestion -Row ([pscustomobject]@{
                                     Src = $row.src; Dst = $row.dst; Port = $row.port
                                     Proto = $row.proto; Dir = $(if ($dirPath -eq 'SEND') { 'OUT' } else { 'IN' })
-                                })
+                                }) -Allowed $detail.data.allowed -Dropped $detail.data.dropped `
+                                   -SrcClass "$($detail.data.srcClass)"
                             }
-                            if ($suggest) { $detail.data.suggestedRule = $suggest }
+                            if ($suggest) {
+                                $detail.data.suggestedRule = "$($suggest.text)"
+                                $detail.data.suggestedIntent = "$($suggest.intent)"
+                                $detail.data.suggestedLabel = "$($suggest.label)"
+                            }
                         }
                         # Só faz sentido para entrada: em saída, a porta é remota e
                         # um listener local homônimo seria correlação falsa.

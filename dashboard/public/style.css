@@ -551,6 +551,12 @@ img { max-width: 100%; }
   margin-top: 4px;
 }
 .rule-box code { flex: 1; word-break: break-all; }
+/* Uma regra que ABRE uma porta e uma que BLOQUEIA uma origem não podem sair
+   visualmente idênticas num painel de firewall: a borda diz o que o comando
+   faz antes de o operador terminar de ler o texto. */
+.rule-box-allow { border-left: 3px solid var(--success); }
+.rule-box-deny  { border-left: 3px solid var(--danger); }
+.rule-box-limit { border-left: 3px solid var(--warning); }
 .detail-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
 
 /* ---------------------------------------------------------------------------
@@ -951,6 +957,12 @@ button.kpi:hover { border-color: var(--accent); }
     flex-direction: row; overflow-x: auto; gap: 4px;
     padding: 8px; border-right: none; border-bottom: 1px solid var(--border);
     background: var(--bg-primary);
+    /* A 390px cabem ~5 das 7 seções; Auditoria e Consultor ficam fora da tela
+       sem nenhuma pista de que existem. O esmaecimento na borda direita indica
+       que a barra rola. Quando tudo cabe, o degradê cai sobre o fundo vazio e
+       não aparece. */
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
   }
   .navitem { flex-shrink: 0; padding: 8px 12px; }
   .navitem-icon { display: none; }
