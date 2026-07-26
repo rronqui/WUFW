@@ -578,6 +578,31 @@ try {
             $okVersao -and $okAviso
         } finally { Remove-Item -LiteralPath $solo -Recurse -Force -ErrorAction SilentlyContinue }
     }
+    Test-Check 'endpoints de array serializam com -InputObject' {
+        # '$x | ConvertTo-Json' desenrola o array: 0 itens viram corpo VAZIO
+        # (Content-Length: 0 com content-type JSON, quebrando res.json() no
+        # frontend) e 1 item vira objeto solto em vez de array. Atingia
+        # /api/logs (sempre, sem elevação) e /api/rules (com 0 ou 1 regra).
+        $srv = Join-Path (Split-Path -Parent $main) 'dashboard/server.ps1'
+        if (-not (Test-Path -LiteralPath $srv)) { return $false }
+        $src = Get-Content -LiteralPath $srv -Raw
+        $semantica = (ConvertTo-Json -InputObject @() -Compress) -eq '[]' -and
+                     (ConvertTo-Json -InputObject @(@{a=1}) -Compress) -eq '[{"a":1}]'
+        $logsOk  = $src -match '\$response \(ConvertTo-Json -InputObject @\(\$logData\)'
+        $rulesOk = $src -match '\$response \(ConvertTo-Json -InputObject @\(\$rules\)'
+        $semantica -and $logsOk -and $rulesOk
+    }
+    Test-Check 'Read-WufwDashboardLogTail captura log inacessivel' {
+        # Test-Path/Get-Item sobre o pfirewall.log emitem erro NÃO terminante
+        # sem elevação: o 'catch {}' do handler não disparava e o registro cru
+        # ia para o console a cada GET /api/logs.
+        $srv = Join-Path (Split-Path -Parent $main) 'dashboard/server.ps1'
+        if (-not (Test-Path -LiteralPath $srv)) { return $false }
+        $src = Get-Content -LiteralPath $srv -Raw
+        $corpo = ($src -split 'function Read-WufwDashboardLogTail')[1]
+        $corpo = ($corpo -split "`nfunction ")[0]
+        ($corpo -match "ErrorActionPreference = 'Stop'") -and ($corpo -match 'catch \{ return @\(\) \}')
+    }
 }
 finally {
     $env:ProgramData = $oldProgramData

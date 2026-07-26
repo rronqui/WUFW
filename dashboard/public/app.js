@@ -1629,6 +1629,19 @@ function wufwLogsPanel() {
 
     get error() { return Alpine.store('api').errors.logs; },
 
+    // A tabela vazia aqui dizia só "Nenhuma entrada de log". É justamente a tela
+    // onde o operador vai procurar o log, então precisa dizer POR QUE está vazia
+    // (log inacessível, filtro restritivo) em vez de deixá-lo concluir que não
+    // houve tráfego. Mesma fonte de verdade dos pontos cegos do painel de tráfego.
+    get emptyReasons() {
+      const spots = Alpine.store('traffic')?.blindSpots;
+      if (Array.isArray(spots) && spots.length > 0) return spots.map(s => 'Possível causa: ' + s);
+      if (this.drops || this.allows || this.portFilter || this.protoFilter || this.fromFilter) {
+        return ['O filtro ativo pode estar restritivo demais.'];
+      }
+      return [];
+    },
+
     async loadLogs() {
       const params = new URLSearchParams();
       params.set('lines', '500');

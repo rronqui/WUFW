@@ -816,7 +816,9 @@ function Invoke-WufwDashboardRoute {
                         }
                     }
                 }
-                Send-WufwJsonResponse $response ($rules | ConvertTo-Json -Depth 8 -Compress)
+                # -InputObject: o pipeline desenrola o array e emitiria '' para 0
+                # regras e um objeto solto para 1. O contrato do frontend é array.
+                Send-WufwJsonResponse $response (ConvertTo-Json -InputObject @($rules) -Depth 8 -Compress)
             }
             elseif ($path -eq '/api/doctor') {
                 if ($method -ne 'GET') { $response.StatusCode = 405; return }
@@ -953,7 +955,7 @@ function Invoke-WufwDashboardRoute {
                         }
                     })
                 } catch { }
-                Send-WufwJsonResponse $response ($logData | ConvertTo-Json -Depth 6 -Compress)
+                Send-WufwJsonResponse $response (ConvertTo-Json -InputObject @($logData) -Depth 6 -Compress)
             }
             elseif ($path.StartsWith('/api/history')) {
                 if ($method -ne 'GET') { $response.StatusCode = 405; return }
@@ -1101,12 +1103,24 @@ function Read-WufwDashboardLogTail {
     #>
     param([int]$MaxBytes = 524288)
     if (-not (Get-Command -Name 'New-WufwTrafficReader' -ErrorAction SilentlyContinue)) { return @() }
-    $reader = New-WufwTrafficReader -Filter @{ Source = 'file' } -FromEnd:$true
-    foreach ($sub in @($reader.Readers)) {
-        if ($null -eq $sub) { continue }
-        $sub.Offset = [Math]::Max(0L, [int64]$sub.Offset - $MaxBytes)
+    # Sem elevação, Test-Path/Get-Item sobre o pfirewall.log emitem erro NÃO
+    # terminante: o catch do chamador não dispara e o registro cru vai parar no
+    # console a cada GET /api/logs. Elevar para Stop torna a falha capturável
+    # aqui. O coletor (Update-WufwDashboardTraffic) faz o mesmo por conta
+    # própria e depende da exceção para marcar LogAccessible=$false, então esse
+    # sinal de ponto cego continua intacto.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Stop'
+    try {
+        $reader = New-WufwTrafficReader -Filter @{ Source = 'file' } -FromEnd:$true
+        foreach ($sub in @($reader.Readers)) {
+            if ($null -eq $sub) { continue }
+            $sub.Offset = [Math]::Max(0L, [int64]$sub.Offset - $MaxBytes)
+        }
+        return @(Read-WufwTrafficEntries $reader)
     }
-    return @(Read-WufwTrafficEntries $reader)
+    catch { return @() }
+    finally { $ErrorActionPreference = $prevEap }
 }
 
 function Read-WufwRequestBody {
