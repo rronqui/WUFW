@@ -57,6 +57,17 @@ sua informação pede, sob uma navegação lateral persistente.
 
 - `Visão geral` responde "está tudo bem agora?" sem rolagem: indicadores,
   alertas, postura de segurança e principais fluxos.
+- `Exposição` responde "o que esta máquina oferece à rede?". As demais seções
+  são retrospectivas — mostram tráfego que já passou e regras já declaradas —
+  e nenhuma respondia a pergunta primária de quem defende um host. A seção
+  enumera as portas em escuta, resolve processo e escopo de bind, e cruza cada
+  uma com a política de entrada. Uma porta só é classificada como **exposta**
+  quando satisfaz as duas condições: alcançável pela rede (bind em `0.0.0.0`,
+  `::` ou numa interface) **e** permitida pelo firewall. Bind em loopback é
+  inalcançável de fora, tenha a regra que tiver; e regra restrita a uma origem
+  (`deny in from 203.0.113.9 to any port 3389`) não conta como proteção da
+  porta, porque ela segue aberta para todo o resto — contá-la seria falsa
+  segurança. Cada linha exposta traz o comando de fechamento pronto.
 - O antigo card `Status` virou faixa de pílulas na barra superior — os mesmos
   quatro valores, sempre visíveis, sem consumir uma célula da grade.
 - Em `Tráfego`, tabela e gráfico ficam lado a lado acima de 1200px. Empilhados

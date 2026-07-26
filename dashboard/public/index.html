@@ -651,6 +651,124 @@
         </div>
       </section>
 
+      <!-- ==================== EXPOSIÇÃO ==================== -->
+      <section x-show="view === 'exposure'" x-cloak x-data="wufwExposurePanel()" id="panel-exposure" aria-label="Superfície de exposição">
+        <div class="card">
+          <div class="card-header">
+            <h2>Superfície de exposição</h2>
+            <span class="badge" :class="exposto > 0 ? 'badge-danger' : 'badge-ok'"
+                  x-text="dados ? (exposto > 0 ? exposto + ' exposta(s)' : 'nenhuma exposta') : '...'"></span>
+            <button class="btn-small card-header-action" @click="carregar()" :disabled="carregando">
+              <span x-text="carregando ? 'Verificando...' : 'Reverificar'"></span>
+            </button>
+          </div>
+          <div class="card-body">
+            <template x-if="erro">
+              <div class="panel-error" role="alert">
+                <span aria-hidden="true">&#x26A0;</span>
+                <div class="panel-error-body">
+                  <div>Não foi possível enumerar as portas em escuta.</div>
+                  <div class="panel-error-detail" x-text="erro"></div>
+                </div>
+                <button class="btn-small" @click="carregar()">Repetir</button>
+              </div>
+            </template>
+            <p class="card-note">
+              O que esta máquina oferece à rede, cruzado com a política de entrada.
+              Uma porta só conta como <strong>exposta</strong> quando é alcançável pela rede
+              <em>e</em> o firewall a permite — as duas condições.
+            </p>
+
+            <div class="expo-summary" x-show="dados">
+              <div class="expo-stat expo-stat-danger">
+                <div class="expo-stat-n" x-text="exposto"></div>
+                <div class="expo-stat-l">Expostas</div>
+                <div class="expo-stat-h">alcançáveis e permitidas</div>
+              </div>
+              <div class="expo-stat expo-stat-ok">
+                <div class="expo-stat-n" x-text="protegido"></div>
+                <div class="expo-stat-l">Bloqueadas</div>
+                <div class="expo-stat-h">escutam, mas o firewall barra</div>
+              </div>
+              <div class="expo-stat">
+                <div class="expo-stat-n" x-text="local"></div>
+                <div class="expo-stat-l">Só locais</div>
+                <div class="expo-stat-h">loopback: fora de alcance</div>
+              </div>
+              <div class="expo-stat">
+                <div class="expo-stat-n" x-text="(dados?.defaultIncoming || '—')"></div>
+                <div class="expo-stat-l">Padrão de entrada</div>
+                <div class="expo-stat-h">aplica-se a porta sem regra</div>
+              </div>
+            </div>
+
+            <div class="filter-strip" x-show="dados">
+              <button class="chip" :class="filtro === 'todos' ? 'chip-on' : ''" @click="filtro = 'todos'"
+                      :aria-pressed="filtro === 'todos'" x-text="'Todas (' + (dados?.counts?.total || 0) + ')'"></button>
+              <button class="chip" :class="filtro === 'exposto' ? 'chip-on' : ''" @click="filtro = 'exposto'"
+                      :aria-pressed="filtro === 'exposto'">Expostas</button>
+              <button class="chip" :class="filtro === 'protegido' ? 'chip-on' : ''" @click="filtro = 'protegido'"
+                      :aria-pressed="filtro === 'protegido'">Bloqueadas</button>
+              <button class="chip" :class="filtro === 'local' ? 'chip-on' : ''" @click="filtro = 'local'"
+                      :aria-pressed="filtro === 'local'">Só locais</button>
+            </div>
+
+            <div class="table-wrap" x-show="dados">
+              <table class="data-table" aria-label="Portas em escuta e alcance pela rede">
+                <thead>
+                  <tr>
+                    <th scope="col">Porta</th>
+                    <th scope="col">Processo</th>
+                    <th scope="col">Alcance</th>
+                    <th scope="col">Firewall</th>
+                    <th scope="col">Risco</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-if="visiveis.length === 0">
+                    <tr><td colspan="5" class="empty-state">
+                      <div class="empty-icon" aria-hidden="true">&#x1F50E;</div>
+                      <div x-text="carregando ? 'Enumerando portas em escuta...' : 'Nenhuma porta nesta categoria.'"></div>
+                    </td></tr>
+                  </template>
+                  <template x-for="e in visiveis" :key="e.proto + ':' + e.port">
+                    <tr :class="'expo-row-' + e.risk">
+                      <td>
+                        <code x-text="e.port + '/' + e.proto"></code>
+                        <span class="expo-svc" x-show="e.service" x-text="e.service"></span>
+                      </td>
+                      <td>
+                        <span x-text="e.process || 'desconhecido'"></span>
+                        <span class="expo-pid" x-show="e.processId" x-text="'PID ' + e.processId"></span>
+                      </td>
+                      <td><span class="expo-tag" :class="'expo-scope-' + e.scope" x-text="rotuloEscopo(e)"></span></td>
+                      <td>
+                        <span class="expo-tag" :class="e.verdict === 'allow' ? 'expo-allow' : 'expo-deny'"
+                              x-text="e.verdict === 'allow' ? 'permite' : 'bloqueia'"></span>
+                        <span class="expo-origem" x-text="e.verdictSource === 'rule' ? ('regra #' + e.rule?.index) : 'padrão'"></span>
+                      </td>
+                      <td>
+                        <span class="expo-risk" :class="'expo-risk-' + e.risk" x-text="rotuloRisco(e)"></span>
+                        <!-- Diagnóstico sem ação não fecha o ciclo: numa porta
+                             exposta o operador precisa do comando ali, não de
+                             ir montá-lo à mão sob pressão. -->
+                        <button x-show="e.risk === 'exposto'" class="btn-small expo-fix"
+                                @click="copiarFechamento(e)"
+                                :aria-label="'Copiar comando para fechar a porta ' + e.port"
+                                x-text="copiado === (e.proto + ':' + e.port) ? 'copiado ✓' : 'Copiar bloqueio'"></button>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+            <div class="card-footer-bar" x-show="dados">
+              <span class="reconcile" x-text="rodape"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- ==================== AUDITORIA ==================== -->
       <section x-show="view === 'audit'" x-cloak x-data="wufwAuditPanel()" id="panel-audit" aria-label="Auditoria">
         <div class="card">
@@ -853,6 +971,7 @@
             <div class="help-row"><kbd>g</kbd> <kbd>h</kbd> <span>Histórico</span></div>
             <div class="help-row"><kbd>g</kbd> <kbd>r</kbd> <span>Regras</span></div>
             <div class="help-row"><kbd>g</kbd> <kbd>l</kbd> <span>Logs</span></div>
+            <div class="help-row"><kbd>g</kbd> <kbd>e</kbd> <span>Exposição</span></div>
             <div class="help-row"><kbd>g</kbd> <kbd>a</kbd> <span>Auditoria</span></div>
             <div class="help-row"><kbd>g</kbd> <kbd>c</kbd> <span>Consultor</span></div>
           </div>

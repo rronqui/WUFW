@@ -529,7 +529,10 @@ try {
         $ux = Get-Content -LiteralPath (Join-Path $root 'UX-REVIEW.md') -Raw -Encoding UTF8
         $ux -match 'Resultado da auditoria' -and $ux -match 'Acessibilidade' -and
         $ux -match 'Não interatividade' -and $ux -match 'Limites deliberados' -and
-        $ux -match 'Verificação contra regressões'
+        $ux -match 'Verificação contra regressões' -and
+        # A regra das DUAS condições é o que separa exposição real de alarme
+        # falso; se sair do doc, sai também o critério que o painel aplica.
+        $ux -match 'Exposição' -and $ux -match 'as duas condições'
     }
     Test-Check 'wufw --dashboard --json retorna erro envelope' {
         $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --dashboard 2>&1 | Out-String

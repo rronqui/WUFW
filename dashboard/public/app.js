@@ -302,7 +302,11 @@ document.addEventListener('alpine:init', () => {
   // Erros de consulta por painel. Sem isto, uma falha de rede era engolida por
   // catch{} e o painel exibia o estado vazio — o usuário concluía que não havia
   // regras/logs/histórico quando na verdade a consulta falhou.
-  Alpine.store('api', { errors: { rules: null, audit: null, history: null, advisor: null, logs: null } });
+  Alpine.store('api', { errors: { rules: null, audit: null, history: null, advisor: null, logs: null, exposure: null } });
+  // Contagem no store para o badge da navegação existir mesmo com a seção
+  // Exposição nunca aberta — a superfície é a pergunta que o operador precisa
+  // ver sem ir procurar.
+  Alpine.store('exposure', { exposed: 0, loaded: false });
 });
 
 /* ---------------------------------------------------------------------------
@@ -563,6 +567,10 @@ function wufwApp() {
       { id: 'rules',    label: 'Regras',      icon: '☷',
         badge: () => Alpine.store('status').rules.length || '' },
       { id: 'logs',     label: 'Logs',        icon: '≡' },
+      { id: 'exposure', label: 'Exposição',   icon: '◎',
+        // Só destaca quando há porta de fato exposta; "49 bloqueadas" no menu
+        // vira ruído e some com o sinal que importa.
+        badge: () => Alpine.store('exposure').exposed || '' },
       { id: 'audit',    label: 'Auditoria',   icon: '✓',
         // Só chama atenção quando há problema: contador sempre visível vira ruído.
         badge: () => {
@@ -777,7 +785,7 @@ function wufwApp() {
         this._pendingGoto = false;
         clearTimeout(this._gotoTimer);
         const destino = { v: 'overview', t: 'traffic', h: 'history', r: 'rules',
-                          l: 'logs', a: 'audit', c: 'advisor' }[e.key];
+                          l: 'logs', e: 'exposure', a: 'audit', c: 'advisor' }[e.key];
         if (destino) { e.preventDefault(); this.setView(destino); return; }
       }
       if (e.key === 'g' && !this.showHelp && !t.detailOpen) {
@@ -1564,6 +1572,85 @@ function wufwRulesPanel() {
 /* ---------------------------------------------------------------------------
    AUDIT PANEL
    --------------------------------------------------------------------------- */
+function wufwExposurePanel() {
+  return {
+    dados: null,
+    carregando: false,
+    filtro: 'todos',
+
+    init() {
+      this.carregar();
+      // Serviços sobem e descem; um retrato de 10 minutos atrás não serve para
+      // decidir. Reamostra devagar para não pagar a enumeração o tempo todo.
+      this.timer = setInterval(() => { if (!document.hidden) this.carregar(); }, 60000);
+    },
+    destroy() { if (this.timer) clearInterval(this.timer); },
+
+    get erro() { return Alpine.store('api').errors.exposure; },
+    get exposto() { return this.dados?.counts?.exposed ?? 0; },
+    get protegido() { return this.dados?.counts?.protected ?? 0; },
+    get local() { return this.dados?.counts?.local ?? 0; },
+
+    get visiveis() {
+      const eps = this.dados?.endpoints || [];
+      return this.filtro === 'todos' ? eps : eps.filter(e => e.risk === this.filtro);
+    },
+
+    get rodape() {
+      if (!this.dados) return '';
+      const c = this.dados.counts || {};
+      const q = this.dados.generatedAt ? new Date(this.dados.generatedAt).toLocaleTimeString() : '';
+      const base = `${c.total || 0} ponto(s) de escuta · ${c.exposed || 0} exposta(s) · ` +
+                   `${c.protected || 0} bloqueada(s) pelo firewall · ${c.local || 0} só local`;
+      return q ? `${base} · verificado ${q}` : base;
+    },
+
+    rotuloEscopo(e) {
+      if (e.scope === 'all') return 'toda a rede';
+      if (e.scope === 'interface') return 'interface específica';
+      if (e.scope === 'loopback') return 'só esta máquina';
+      return 'indeterminado';
+    },
+
+    rotuloRisco(e) {
+      if (e.risk === 'exposto') return 'EXPOSTA';
+      if (e.risk === 'protegido') return 'bloqueada';
+      return 'sem alcance';
+    },
+
+    copiado: null,
+    comandoDeFechamento(e) {
+      if (!e || !e.port) return '';
+      return 'wufw deny in to any port ' + e.port + ' proto ' + String(e.proto || '').toLowerCase();
+    },
+    copiarFechamento(e) {
+      const cmd = this.comandoDeFechamento(e);
+      if (!cmd) return;
+      copyToClipboard(cmd);
+      this.copiado = e.proto + ':' + e.port;
+      setTimeout(() => { this.copiado = null; }, 2000);
+    },
+
+    async carregar() {
+      if (this.carregando) return;
+      this.carregando = true;
+      try {
+        const res = await fetch('/api/exposure');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const j = await res.json();
+        this.dados = j.data || j;
+        Alpine.store('api').errors.exposure = null;
+        Alpine.store('exposure').exposed = this.dados?.counts?.exposed || 0;
+        Alpine.store('exposure').loaded = true;
+      } catch (e) {
+        Alpine.store('api').errors.exposure = String(e.message || e);
+      } finally {
+        this.carregando = false;
+      }
+    }
+  };
+}
+
 function wufwAuditPanel() {
   return {
     gaugeChart: null,

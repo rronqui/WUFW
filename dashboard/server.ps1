@@ -850,6 +850,28 @@ function Invoke-WufwDashboardRoute {
                 }
                 Send-WufwJsonResponse $response ($data | ConvertTo-Json -Depth 10 -Compress)
             }
+            elseif ($path -eq '/api/exposure') {
+                if ($method -ne 'GET') { $response.StatusCode = 405; return }
+                # Enumerar portas em escuta custa ~centenas de ms; o painel
+                # consulta sob demanda, não no tick do coletor.
+                $expo = $null
+                try {
+                    if (Get-Command -Name 'Get-WufwExposureReport' -ErrorAction SilentlyContinue) {
+                        $state = $null
+                        try { $state = Get-WufwState } catch { }
+                        $expo = Get-WufwExposureReport -State $state
+                    }
+                }
+                catch { $expo = $null }
+                if (-not $expo) {
+                    $expo = [ordered]@{
+                        generatedAt = (Get-Date).ToString('o'); defaultIncoming = 'deny'
+                        counts = [ordered]@{ exposed = 0; protected = 0; local = 0; total = 0 }
+                        endpoints = @(); unavailable = $true
+                    }
+                }
+                Send-WufwJsonResponse $response (ConvertTo-Json -InputObject $expo -Depth 8 -Compress)
+            }
             elseif ($path -eq '/api/audit') {
                 if ($method -ne 'GET') { $response.StatusCode = 405; return }
                 $audit = $null

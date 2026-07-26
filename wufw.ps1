@@ -5450,6 +5450,164 @@ function Write-WufwScreen {
     }
 }
 
+# ---------------------------------------------------------------------------
+# SUPERFÍCIE DE EXPOSIÇÃO
+#
+# O painel respondia "que tráfego passou" e "que regras declarei", mas nunca
+# "o que esta máquina está oferecendo à rede". Para defender um host essa é a
+# pergunta primária: um serviço que escuta em 0.0.0.0 é alcançável por
+# qualquer um que o firewall deixe chegar; um que escuta em 127.0.0.1 não é
+# alcançável de fora, tenha a regra que tiver. Sem cruzar as duas coisas o
+# operador declara regra para porta que não escuta e ignora porta que escuta.
+# ---------------------------------------------------------------------------
+
+function Get-WufwBindScope {
+    param([string]$Address)
+    $a = "$Address".Trim()
+    if ($a -in @('0.0.0.0', '::', '*')) { return 'all' }
+    if (-not $a) { return 'unknown' }
+    if ($a -eq '::1') { return 'loopback' }
+    try {
+        $ip = [System.Net.IPAddress]::Parse($a)
+        if ([System.Net.IPAddress]::IsLoopback($ip)) { return 'loopback' }
+    }
+    catch { return 'unknown' }
+    return 'interface'
+}
+
+function Get-WufwListeningEndpoints {
+    <#
+    .SYNOPSIS
+        Enumera portas em escuta com processo e escopo de bind.
+    .DESCRIPTION
+        Agrupa por porta+protocolo. Quando a mesma porta escuta em vários
+        endereços, o escopo mais amplo vence: 'all' > 'interface' > 'loopback'.
+        Sem elevação o nome do processo costuma vir; o caminho, nem sempre.
+    #>
+    $mapa = [ordered]@{}
+    $ordem = @{ loopback = 0; unknown = 1; interface = 2; all = 3 }
+
+    $fontes = @()
+    try { $fontes += @(Get-NetTCPConnection -State Listen -ErrorAction Stop |
+            ForEach-Object { [pscustomobject]@{ Proto = 'TCP'; Port = $_.LocalPort; Addr = $_.LocalAddress; Pid = $_.OwningProcess } }) }
+    catch { }
+    try { $fontes += @(Get-NetUDPEndpoint -ErrorAction Stop |
+            ForEach-Object { [pscustomobject]@{ Proto = 'UDP'; Port = $_.LocalPort; Addr = $_.LocalAddress; Pid = $_.OwningProcess } }) }
+    catch { }
+
+    foreach ($e in $fontes) {
+        if (-not $e.Port) { continue }
+        $chave = "$($e.Proto):$($e.Port)"
+        $escopo = Get-WufwBindScope $e.Addr
+        if (-not $mapa.Contains($chave)) {
+            $nome = $null; $caminho = $null
+            if ($e.Pid) {
+                try {
+                    $proc = Get-Process -Id $e.Pid -ErrorAction Stop
+                    $nome = $proc.ProcessName
+                    $caminho = try { $proc.Path } catch { $null }
+                }
+                catch { }
+            }
+            $mapa[$chave] = [ordered]@{
+                port = [int]$e.Port; proto = $e.Proto
+                scope = $escopo; addresses = @("$($e.Addr)")
+                processId = [int]$e.Pid; process = $nome; path = $caminho
+            }
+        }
+        else {
+            $atual = $mapa[$chave]
+            if ($ordem[$escopo] -gt $ordem[$atual.scope]) { $atual.scope = $escopo }
+            if ("$($e.Addr)" -notin $atual.addresses) { $atual.addresses = @($atual.addresses) + "$($e.Addr)" }
+        }
+    }
+    return @($mapa.Values)
+}
+
+function Get-WufwInboundVerdict {
+    <#
+    .SYNOPSIS
+        O que aconteceria com uma conexão de ENTRADA de uma origem qualquer
+        para esta porta, segundo as regras declaradas e a política padrão.
+    .DESCRIPTION
+        Só considera regras aplicáveis a QUALQUER origem: 'deny in from 1.2.3.4
+        to any port 445' não protege a porta do resto do mundo, então contá-la
+        como proteção daria falsa segurança. Primeira regra que casa vence.
+    #>
+    param([int]$Port, [string]$Proto, $State)
+    $padrao = 'deny'
+    if ($State -and $State.defaults -and $State.defaults.incoming) { $padrao = "$($State.defaults.incoming)" }
+    if (-not $State) { return [ordered]@{ action = $padrao; source = 'default'; rule = $null } }
+
+    $protoAlvo = "$Proto".ToUpperInvariant()
+    $n = 0
+    foreach ($r in @($State.rules)) {
+        $n++
+        if ("$($r.direction)" -ne 'in') { continue }
+        $rp = "$($r.proto)".ToUpperInvariant()
+        if ($rp -and $rp -ne 'ANY' -and $rp -ne $protoAlvo) { continue }
+        # Regra restrita a origem específica não vale como veredito geral.
+        if ($r.from -and "$($r.from)" -ne 'any') { continue }
+        if (-not $r.toPort) { continue }
+        try {
+            if (-not (Test-WufwPortContains @(ConvertFrom-WufwPortSpec "$($r.toPort)") "$Port")) { continue }
+        }
+        catch { continue }
+        return [ordered]@{
+            action = "$($r.action)"; source = 'rule'
+            rule = [ordered]@{ index = $n; text = "$(ConvertTo-WufwRuleString $r)" }
+        }
+    }
+    return [ordered]@{ action = $padrao; source = 'default'; rule = $null }
+}
+
+function Get-WufwExposureReport {
+    <#
+    .SYNOPSIS
+        Cruza portas em escuta com a política de entrada e classifica o risco.
+    #>
+    param($State)
+    if (-not $State) { try { $State = Get-WufwState } catch { $State = $null } }
+    $linhas = New-Object System.Collections.ArrayList
+
+    foreach ($ep in @(Get-WufwListeningEndpoints)) {
+        $v = Get-WufwInboundVerdict -Port $ep.port -Proto $ep.proto -State $State
+        $alcancavel = ($ep.scope -in @('all', 'interface'))
+        $permitido = ("$($v.action)" -eq 'allow')
+
+        # 'exposto' exige as DUAS condições: alcançável pela rede E permitido
+        # pelo firewall. Só uma delas não é exposição — é meia verdade, e meia
+        # verdade num painel de firewall vira decisão errada.
+        $risco = if (-not $alcancavel) { 'local' }
+                 elseif ($permitido) { 'exposto' }
+                 else { 'protegido' }
+
+        [void]$linhas.Add([ordered]@{
+            port = $ep.port; proto = $ep.proto
+            process = $ep.process; processId = $ep.processId; path = $ep.path
+            scope = $ep.scope; addresses = @($ep.addresses)
+            service = (Get-WufwServiceLabel "$($ep.port)")
+            verdict = "$($v.action)"; verdictSource = "$($v.source)"; rule = $v.rule
+            risk = $risco
+        })
+    }
+
+    $peso = @{ exposto = 0; protegido = 1; local = 2 }
+    $ordenado = @($linhas | Sort-Object @{ Expression = { $peso["$($_.risk)"] } }, @{ Expression = { [int]$_.port } })
+
+    return [ordered]@{
+        generatedAt = (Get-Date).ToString('o')
+        defaultIncoming = $(if ($State -and $State.defaults) { "$($State.defaults.incoming)" } else { 'deny' })
+        counts = [ordered]@{
+            exposed   = @($ordenado | Where-Object { $_.risk -eq 'exposto' }).Count
+            protected = @($ordenado | Where-Object { $_.risk -eq 'protegido' }).Count
+            local     = @($ordenado | Where-Object { $_.risk -eq 'local' }).Count
+            total     = $ordenado.Count
+        }
+        endpoints = $ordenado
+    }
+}
+
 # Consultas de contexto do detalhe: melhor esforço, somente leitura.
 function Get-WufwListeningProcess {
     param([string]$Port, [string]$Proto)
@@ -6401,6 +6559,57 @@ function Invoke-WufwSelfTest {
         (ConvertTo-WufwFlowRuleText $inRow) -eq 'allow from 203.0.113.9 to any port 445 proto tcp' -and
         (ConvertTo-WufwFlowRuleText $outRow) -eq 'allow out to 1.1.1.1 port 443 proto tcp' -and
         $null -eq (ConvertTo-WufwFlowRuleText $icmpRow)
+    }
+    Test-Case 'exposicao: escopo de bind classifica alcance' {
+        (Get-WufwBindScope '0.0.0.0') -eq 'all' -and
+        (Get-WufwBindScope '::') -eq 'all' -and
+        (Get-WufwBindScope '127.0.0.1') -eq 'loopback' -and
+        (Get-WufwBindScope '::1') -eq 'loopback' -and
+        (Get-WufwBindScope '192.168.15.10') -eq 'interface' -and
+        (Get-WufwBindScope '') -eq 'unknown'
+    }
+    Test-Case 'exposicao: regra restrita a uma origem nao conta como protecao' {
+        # Contar 'deny in from 203.0.113.9 to any port 3389' como protecao da
+        # porta daria falsa seguranca: ela segue aberta para todo o resto.
+        $s = New-WufwDefaultState
+        $s.defaults.incoming = 'allow'
+        $s.rules = @((ConvertFrom-WufwRuleTokens @('deny','in','from','203.0.113.9','to','any','port','3389','proto','tcp')))
+        $v = Get-WufwInboundVerdict -Port 3389 -Proto 'TCP' -State $s
+        $v.action -eq 'allow' -and $v.source -eq 'default'
+    }
+    Test-Case 'exposicao: regra para qualquer origem vence o padrao' {
+        $s = New-WufwDefaultState
+        $s.defaults.incoming = 'allow'
+        $s.rules = @((ConvertFrom-WufwRuleTokens @('deny','in','to','any','port','3389','proto','tcp')))
+        $v = Get-WufwInboundVerdict -Port 3389 -Proto 'TCP' -State $s
+        # Protocolo diferente nao pode ser capturado pela regra tcp.
+        $vUdp = Get-WufwInboundVerdict -Port 3389 -Proto 'UDP' -State $s
+        $v.action -eq 'deny' -and $v.source -eq 'rule' -and $v.rule.index -eq 1 -and
+        $vUdp.action -eq 'allow'
+    }
+    Test-Case 'exposicao: padrao deny protege porta sem regra' {
+        $s = New-WufwDefaultState
+        $s.defaults.incoming = 'deny'
+        $v = Get-WufwInboundVerdict -Port 9999 -Proto 'TCP' -State $s
+        $v.action -eq 'deny' -and $v.source -eq 'default' -and $null -eq $v.rule
+    }
+    Test-Case 'exposicao: relatorio classifica risco e ordena expostas primeiro' {
+        $s = New-WufwDefaultState
+        $s.defaults.incoming = 'allow'
+        $rep = Get-WufwExposureReport -State $s
+        if (-not $rep -or $rep.counts.total -eq 0) { return $true }  # host sem escuta: nada a afirmar
+        $eps = @($rep.endpoints)
+        $somaBate = ($rep.counts.exposed + $rep.counts.protected + $rep.counts.local) -eq $rep.counts.total
+        # Loopback nunca pode ser 'exposto', tenha o firewall a politica que tiver.
+        $loopbackSeguro = -not @($eps | Where-Object { $_.scope -eq 'loopback' -and $_.risk -eq 'exposto' })
+        # Ordenacao: nenhuma exposta pode aparecer depois de uma nao-exposta.
+        $ordemOk = $true
+        $viuNaoExposta = $false
+        foreach ($e in $eps) {
+            if ($e.risk -ne 'exposto') { $viuNaoExposta = $true }
+            elseif ($viuNaoExposta) { $ordemOk = $false; break }
+        }
+        $somaBate -and $loopbackSeguro -and $ordemOk
     }
     Test-Case 'detalhe: fluxo de entrada 100% bloqueado nunca sugere allow' {
         # O drawer oferecia 'allow from <atacante> to any port 3389' ao lado de

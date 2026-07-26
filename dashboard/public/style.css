@@ -560,6 +560,44 @@ img { max-width: 100%; }
 .detail-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
 
 /* ---------------------------------------------------------------------------
+   SUPERFÍCIE DE EXPOSIÇÃO
+   --------------------------------------------------------------------------- */
+.expo-summary {
+  display: grid; gap: 12px; margin: 12px 0 4px;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}
+.expo-stat {
+  padding: 12px 14px; border: 1px solid var(--border);
+  border-radius: var(--radius-sm); background: var(--bg-secondary);
+  border-left: 3px solid var(--border);
+}
+.expo-stat-danger { border-left-color: var(--danger); }
+.expo-stat-ok { border-left-color: var(--success); }
+.expo-stat-n { font-size: var(--fs-xl); font-weight: 700; line-height: 1.1; }
+.expo-stat-danger .expo-stat-n { color: var(--danger); }
+.expo-stat-ok .expo-stat-n { color: var(--success); }
+.expo-stat-l { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .04em; color: var(--text-secondary); margin-top: 2px; }
+.expo-stat-h { font-size: var(--fs-xs); color: var(--text-muted); margin-top: 4px; }
+
+.expo-tag {
+  display: inline-block; padding: 1px 7px; border-radius: 999px;
+  font-size: var(--fs-xs); border: 1px solid var(--border);
+}
+.expo-scope-all { color: var(--warning); border-color: var(--warning); }
+.expo-scope-loopback { color: var(--text-muted); }
+.expo-allow { color: var(--danger); border-color: var(--danger); }
+.expo-deny { color: var(--success); border-color: var(--success); }
+.expo-origem, .expo-pid, .expo-svc { font-size: var(--fs-xs); color: var(--text-muted); margin-left: 6px; }
+
+.expo-risk { font-size: var(--fs-xs); font-weight: 600; }
+.expo-risk-exposto { color: var(--danger); letter-spacing: .04em; }
+.expo-risk-protegido { color: var(--success); }
+.expo-risk-local { color: var(--text-muted); }
+/* Uma porta exposta tem de saltar da tabela sem depender de ler a coluna. */
+.expo-row-exposto { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.expo-fix { margin-left: 8px; }
+
+/* ---------------------------------------------------------------------------
    ALERT CARDS
    --------------------------------------------------------------------------- */
 .alert-stack { display: flex; flex-direction: column; gap: 8px; }
