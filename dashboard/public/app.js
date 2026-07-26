@@ -222,6 +222,23 @@ function echartsTheme() {
   };
 }
 
+// Rótulos de categoria aqui são endereços e fluxos ("192.168.15.10 →
+// 185.199.108.153:9200/TCP [OUT]"), frequentemente mais largos que a coluna do
+// gráfico. Com containLabel:true e a calha de rótulos maior que o contêiner, o
+// ECharts degenera: a área de plotagem fica sem largura útil, o eixo de valor
+// aparece espelhado (80→0) e os rótulos são desenhados POR CIMA das barras.
+// Limitar a largura do rótulo mantém a calha previsível em qualquer viewport;
+// o texto completo continua no tooltip e na tabela ao lado.
+function catAxisLabel(chart, max) {
+  const w = (chart && chart.getWidth && chart.getWidth()) || 0;
+  const teto = max || 180;
+  const cap = w > 0 ? Math.max(60, Math.min(teto, Math.round(w * 0.42))) : teto;
+  return {
+    fontSize: chartFontPx(), width: cap,
+    overflow: 'truncate', ellipsis: '…', hideOverlap: true
+  };
+}
+
 function makeChart(el) {
   if (!el || !window.echarts) return null;
   const c = echarts.init(el, null, { renderer: 'canvas' });
@@ -1170,7 +1187,11 @@ function wufwTrafficPanel() {
       // duplicavam a tabela acima com legibilidade pior. O eixo Y acomoda o
       // texto e o tooltip mostra o rótulo completo.
       const full = rows.map(r => this.rowLabel(r));
-      const labels = full.map(l => (l.length > 34 ? '…' + l.slice(-33) : l)).reverse();
+      // Corta pela FRENTE: o fim do rótulo (destino:porta/proto [DIR]) é o que
+      // identifica o fluxo; a origem costuma se repetir linha a linha. O limite
+      // fica abaixo do teto de catAxisLabel para o ECharts não truncar de novo
+      // pelo fim e comer justamente o [IN]/[OUT].
+      const labels = full.map(l => (l.length > 30 ? '…' + l.slice(-29) : l)).reverse();
       const allowData = rows.map(r => r.allowed ?? r.allow ?? 0).reverse();
       const dropData = rows.map(r => r.dropped ?? r.drop ?? 0).reverse();
       const fullRev = full.slice().reverse();
@@ -1184,10 +1205,12 @@ function wufwTrafficPanel() {
             return head + '<br>' + ps.map(p => p.marker + ' ' + p.seriesName + ': <b>' + p.value + '</b>').join('<br>');
           }
         },
-        legend: { data: ['Allow', 'Drop'], ...echartsTheme().legend },
-        grid: { top: 30, bottom: 10, left: 8, right: 16, containLabel: true },
-        xAxis: { type: 'value', axisLabel: { hideOverlap: true, fontSize: chartFontPx() } },
-        yAxis: { type: 'category', data: labels, axisLabel: { fontSize: chartFontPx() } },
+        // top:0 na legenda + folga no grid: a legenda estava sendo desenhada
+        // em cima do primeiro rótulo do eixo.
+        legend: { data: ['Allow', 'Drop'], top: 0, ...echartsTheme().legend },
+        grid: { top: 36, bottom: 10, left: 8, right: 16, containLabel: true },
+        xAxis: { type: 'value', minInterval: 1, axisLabel: { hideOverlap: true, fontSize: chartFontPx() } },
+        yAxis: { type: 'category', data: labels, axisLabel: catAxisLabel(this.areaChart, 240) },
         series: [
           { name: 'Allow', type: 'bar', stack: 'total', data: allowData, itemStyle: { color: '#22c55e' } },
           { name: 'Drop', type: 'bar', stack: 'total', data: dropData, itemStyle: { color: '#ef4444' } }
@@ -1484,7 +1507,7 @@ function wufwHistoryPanel() {
         tooltip: { ...echartsTheme().tooltip },
         grid: { top: 10, bottom: 10, left: 10, right: 20, containLabel: true },
         xAxis: { type: 'value', axisLabel: { hideOverlap: true, fontSize: chartFontPx() } },
-        yAxis: { type: 'category', data: labels, axisLabel: { fontSize: chartFontPx() } },
+        yAxis: { type: 'category', data: labels, axisLabel: catAxisLabel(this.topSourcesChart, 160) },
         series: [{ type: 'bar', data: vals, itemStyle: { color: '#38bdf8' } }]
       });
     },
@@ -1500,7 +1523,7 @@ function wufwHistoryPanel() {
         tooltip: { ...echartsTheme().tooltip },
         grid: { top: 10, bottom: 10, left: 10, right: 20, containLabel: true },
         xAxis: { type: 'value', axisLabel: { hideOverlap: true, fontSize: chartFontPx() } },
-        yAxis: { type: 'category', data: labels, axisLabel: { fontSize: chartFontPx() } },
+        yAxis: { type: 'category', data: labels, axisLabel: catAxisLabel(this.topPortsChart, 120) },
         series: [{ type: 'bar', data: vals, itemStyle: { color: '#eab308' } }]
       });
     }
