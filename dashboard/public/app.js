@@ -563,9 +563,11 @@ function wufwApp() {
     },
 
     init() {
+      const temaDaUrl = new URLSearchParams(location.search).get('theme');
+      if (temaDaUrl === 'light' || temaDaUrl === 'dark') this.theme = temaDaUrl;
       document.documentElement.setAttribute('data-theme', this.theme);
       // Check prefers-color-scheme for initial theme
-      if (!localStorage.getItem('wufw-theme')) {
+      if (!temaDaUrl && !localStorage.getItem('wufw-theme')) {
         if (window.matchMedia('(prefers-color-scheme: light)').matches) {
           this.theme = 'light';
           document.documentElement.setAttribute('data-theme', 'light');
@@ -1184,7 +1186,7 @@ function wufwTrafficPanel() {
         },
         legend: { data: ['Allow', 'Drop'], ...echartsTheme().legend },
         grid: { top: 30, bottom: 10, left: 8, right: 16, containLabel: true },
-        xAxis: { type: 'value' },
+        xAxis: { type: 'value', axisLabel: { hideOverlap: true, fontSize: chartFontPx() } },
         yAxis: { type: 'category', data: labels, axisLabel: { fontSize: chartFontPx() } },
         series: [
           { name: 'Allow', type: 'bar', stack: 'total', data: allowData, itemStyle: { color: '#22c55e' } },
@@ -1284,6 +1286,15 @@ function wufwAlertsPanel() {
 function wufwAdvisorPanel() {
   return {
     chatMessage: '',
+    // Perguntas de partida para quem precisa de resposta rápida e não sabe
+    // como formular. Todas caem no expert system offline se não houver IA.
+    sugestoes: [
+      'minha configuração está segura?',
+      'o que está sendo bloqueado agora?',
+      'por que a porta 445 está bloqueada?',
+      'quais regras temporárias estão ativas?'
+    ],
+    perguntar(q) { this.chatMessage = q; this.sendChat(); },
     get messages() { return Alpine.store('advisor').messages; },
     get advisorLoading() { return Alpine.store('advisor').loading; },
     get advisorConfigured() {
@@ -1405,7 +1416,10 @@ function wufwHistoryPanel() {
 
     renderTimeline(data) {
       if (!this.timelineChart) return;
-      const times = data.map(b => fmtTime(b.t));
+      const times = data.map(b => {
+        try { return new Date(b.t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); }
+        catch { return fmtTime(b.t); }
+      });
       const allows = data.map(b => b.allow ?? 0);
       const drops = data.map(b => b.drop ?? 0);
       this.timelineChart.setOption({
@@ -1444,11 +1458,17 @@ function wufwHistoryPanel() {
       const hours = Array.from({ length: 24 }, (_, i) => i + 'h');
       this.heatmapChart.setOption({
         ...echartsTheme(),
-        tooltip: { ...echartsTheme().tooltip, formatter: p => days[p.value[1]] + ' ' + hours[p.value[0]] + ' — ' + p.value[2] + ' drops' },
-        grid: { top: 10, bottom: 30, left: 40, right: 10 },
-        xAxis: { type: 'category', data: hours, splitArea: { show: true }, axisLabel: { fontSize: chartFontPx() } },
-        yAxis: { type: 'category', data: days, splitArea: { show: true } },
-        visualMap: { min: 0, max: Math.max(...heatData.map(d => d[2]), 1), calculable: true, orient: 'horizontal', left: 'center', bottom: 0, inRange: { color: ['#1e293b', '#eab308', '#ef4444'] }, textStyle: { color: getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim() || '#8493a8', fontSize: chartFontPx() } },
+        tooltip: { ...echartsTheme().tooltip, formatter: p => days[p.value[1]] + ' ' + hours[p.value[0]] + ' — ' + p.value[2] + ' bloqueio(s)' },
+        grid: { top: 12, bottom: 24, left: 44, right: 90, containLabel: false },
+        xAxis: { type: 'category', data: hours, splitArea: { show: true },
+                 axisLabel: { fontSize: chartFontPx(), interval: 2 } },
+        yAxis: { type: 'category', data: days, splitArea: { show: true },
+                 axisLabel: { fontSize: chartFontPx() } },
+        // Escala à direita, na vertical: no rodapé ela se sobrepunha às células.
+        visualMap: { min: 0, max: Math.max(...heatData.map(d => d[2]), 1), calculable: true,
+          orient: 'vertical', right: 4, top: 'middle', itemWidth: 10, itemHeight: 90,
+          inRange: { color: ['#1e293b', '#eab308', '#ef4444'] },
+          textStyle: { color: getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim() || '#8493a8', fontSize: chartFontPx() } },
         series: [{ type: 'heatmap', data: heatData, label: { show: false }, emphasis: { itemStyle: { shadowBlur: 10, shadowColor: 'rgba(0,0,0,0.5)' } } }]
       });
     },
@@ -1463,7 +1483,7 @@ function wufwHistoryPanel() {
         ...echartsTheme(),
         tooltip: { ...echartsTheme().tooltip },
         grid: { top: 10, bottom: 10, left: 10, right: 20, containLabel: true },
-        xAxis: { type: 'value' },
+        xAxis: { type: 'value', axisLabel: { hideOverlap: true, fontSize: chartFontPx() } },
         yAxis: { type: 'category', data: labels, axisLabel: { fontSize: chartFontPx() } },
         series: [{ type: 'bar', data: vals, itemStyle: { color: '#38bdf8' } }]
       });
@@ -1479,7 +1499,7 @@ function wufwHistoryPanel() {
         ...echartsTheme(),
         tooltip: { ...echartsTheme().tooltip },
         grid: { top: 10, bottom: 10, left: 10, right: 20, containLabel: true },
-        xAxis: { type: 'value' },
+        xAxis: { type: 'value', axisLabel: { hideOverlap: true, fontSize: chartFontPx() } },
         yAxis: { type: 'category', data: labels, axisLabel: { fontSize: chartFontPx() } },
         series: [{ type: 'bar', data: vals, itemStyle: { color: '#eab308' } }]
       });
@@ -1524,10 +1544,15 @@ function wufwAuditPanel() {
     get scoreBadge() {
       const s = this.score;
       if (s === null) return 'badge-muted';
+      if (!Alpine.store('status').active) return 'badge-warning';
       if (s >= 80) return 'badge-success';
       if (s >= 50) return 'badge-warning';
       return 'badge-danger';
     },
+
+    // Com o WUFW inativo, as regras declaradas não estão em vigor: dizer
+    // "Bom" ao lado de um firewall desligado convida ao erro.
+    get inativo() { return !Alpine.store('status').active; },
     get issues() {
       const d = this.auditData;
       if (!d) return [];
@@ -1547,7 +1572,7 @@ function wufwAuditPanel() {
     renderGauge() {
       if (!this.gaugeChart || this.score === null) return;
       const s = this.score;
-      const color = s >= 80 ? '#22c55e' : s >= 50 ? '#eab308' : '#ef4444';
+      const color = this.inativo ? '#eab308' : (s >= 80 ? '#22c55e' : s >= 50 ? '#eab308' : '#ef4444');
       this.gaugeChart.setOption({
         ...echartsThemeBase(),
         series: [{
@@ -1567,7 +1592,7 @@ function wufwAuditPanel() {
           anchor: { show: false },
           title: { show: true, fontSize: 14, color: color, offsetCenter: [0, '30%'] },
           detail: { valueAnimation: true, fontSize: 28, color: color, offsetCenter: [0, '0%'], formatter: '{value}' },
-          data: [{ value: s, name: s >= 80 ? 'Bom' : s >= 50 ? 'Atenção' : 'Crítico' }]
+          data: [{ value: s, name: this.inativo ? 'inativo' : (s >= 80 ? 'Bom' : s >= 50 ? 'Atenção' : 'Crítico') }]
         }]
       });
     }

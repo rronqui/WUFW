@@ -254,7 +254,7 @@
               <!-- Sem esta ressalva, um 100/100 verde ao lado de um alerta de
                    força bruta ativo lê-se como "está tudo bem". O score avalia
                    as regras declaradas, não o que está acontecendo na rede. -->
-              <p class="card-note">Avalia as regras declaradas. Não reflete ataques em curso — veja Alertas.</p>
+              <p class="card-note" x-text="inativo ? 'WUFW inativo: estas regras não estão em vigor. O score avalia só a higiene do que está declarado.' : 'Avalia as regras declaradas. Não reflete ataques em curso — veja Alertas.'"></p>
               <!-- Medidor à esquerda e conteúdo à direita: empilhados, sobrava
                    um vão de ~180px que reabria o desequilíbrio da grade. -->
               <div class="audit-split" x-show="score !== null">
@@ -492,7 +492,9 @@
                 <figcaption class="chart-title">Allow e drop ao longo do tempo</figcaption>
                 <div class="chart-area" x-ref="historyTimeline" aria-label="Timeline de tráfego"></div>
               </figure>
-              <figure class="chart-cell">
+              <!-- Largura total: 24 colunas de hora não cabem em um terço da
+                   grade — o eixo parava em "6h" e as células comprimiam. -->
+              <figure class="chart-cell chart-cell-wide">
                 <figcaption class="chart-title">Bloqueios por dia e hora</figcaption>
                 <div class="chart-area chart-medium" x-ref="historyHeatmap" aria-label="Heatmap horário de bloqueios"></div>
               </figure>
@@ -669,7 +671,7 @@
                 <div>Carregando auditoria...</div>
               </div>
             </template>
-            <p class="card-note">Avalia a higiene das regras declaradas. Ataques em curso aparecem em Alertas, na Visão geral.</p>
+            <p class="card-note" x-text="inativo ? 'WUFW inativo: as regras declaradas não estão em vigor. Ative com wufw enable.' : 'Avalia a higiene das regras declaradas. Ataques em curso aparecem em Alertas, na Visão geral.'"></p>
             <div class="audit-split" x-show="score !== null">
               <div class="chart-area chart-small" x-ref="auditGauge" aria-label="Score de higiene da configuração"></div>
               <div class="audit-body">
@@ -713,7 +715,13 @@
                 <div class="empty-state">
                   <div class="empty-icon" aria-hidden="true">&#x1F4AC;</div>
                   <div>Pergunte ao consultor</div>
-                  <div class="empty-hint">Experimente: "minha configuração está segura?" ou "por que a porta 445 está bloqueada?"</div>
+                  <!-- Sugestões clicáveis: como texto puro, obrigavam o operador
+                       a digitar tudo de novo para começar. -->
+                  <div class="sugestoes">
+                    <template x-for="q in sugestoes" :key="q">
+                      <button class="btn-small sugestao" @click="perguntar(q)" x-text="q"></button>
+                    </template>
+                  </div>
                 </div>
               </template>
               <template x-for="(msg, i) in messages" :key="i">

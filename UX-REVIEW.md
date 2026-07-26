@@ -86,6 +86,13 @@ vertical em 1600px e sem rolagem horizontal em 375px, 1024px e 1600px.
 | Densidade da grade | Sem vão entre blocos | uma seção por vez; a grade de oito painéis desperdiçava 22% da área em 1600px |
 | Somente leitura | O painel nunca muta o firewall | nenhum endpoint de escrita; o Consultor sugere comandos e o usuário aplica na CLI |
 | Consultor | Resposta útil sem IA configurada | expert system offline determinístico; a camada LLM é opcional e cai para o offline em qualquer falha |
+| Consultor: partida | Quem não sabe formular também consegue perguntar | quatro perguntas de partida clicáveis, todas atendidas pela análise offline |
+| Escopo do score | Higiene de configuração não se confunde com ameaça | o card diz explicitamente que não reflete ataques em curso; com o WUFW inativo o medidor fica âmbar e avisa que as regras não estão em vigor |
+| Resposta proporcional | O comando oferecido é o que o alerta recomenda | força bruta gera `wufw limit`; varredura gera `wufw deny` — antes o texto dizia "limit" e o botão copiava "deny" |
+| Gráficos não-cartesianos | Sem eixo fantasma | medidor, donut e treemap usam tema sem `xAxis`/`yAxis` |
+| Gráfico em seção oculta | Nasce com o tamanho certo | `IntersectionObserver` remede ao aparecer; antes o histograma ficava esmagado em ~20px |
+| Conteúdo alto | Nada é cortado sem aviso | cards sem teto de altura (a rolagem é da página); tabelas longas mantêm teto próprio e a paginação fica em barra fixa |
+| Tema por URL | Suporte e captura sem depender de clique | `?theme=light` e `?theme=dark` |
 
 ## Fluxo recomendado ao usuário
 

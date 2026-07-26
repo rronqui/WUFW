@@ -323,7 +323,11 @@ img { max-width: 100%; }
 .card-header h2 { font-size: var(--fs-md); font-weight: 600; margin-right: auto; }
 .card-badges { display: flex; gap: 6px; }
 .card-controls { display: flex; align-items: center; gap: 4px; margin-left: auto; }
-.card-body { padding: 12px 16px; flex: 1; overflow-y: auto; max-height: 600px; }
+/* Sem teto de altura: o limite de 600px vinha da grade antiga de oito cards
+   e agora só escondia conteúdo — os gráficos do Histórico saíam cortados pela
+   metade e a rolagem interna não se anunciava. Com uma seção por vez, quem
+   rola é a página. Tabelas longas mantêm o próprio teto (.table-wrap). */
+.card-body { padding: 12px 16px; flex: 1; min-height: 0; }
 
 /* ---------------------------------------------------------------------------
    DATA TABLE
@@ -989,3 +993,12 @@ button.kpi:hover { border-color: var(--accent); }
 
 /* Resultado da auditoria em linha, ao lado do medidor. */
 .audit-ok-line { font-size: var(--fs-sm); color: var(--text-secondary); }
+
+/* O Consultor é a exceção: o histórico de mensagens rola dentro do card para
+   a caixa de escrita ficar sempre visível. */
+.advisor-body { max-height: min(70vh, 620px); }
+
+/* Sugestões de partida do Consultor: clicáveis, não texto morto. */
+.sugestoes { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 12px; }
+.sugestao { background: var(--bg-card-hover); color: var(--text-secondary); }
+.sugestao:hover { border-color: var(--accent); color: var(--accent); }
