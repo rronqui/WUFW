@@ -229,6 +229,17 @@ function echartsTheme() {
 // aparece espelhado (80→0) e os rótulos são desenhados POR CIMA das barras.
 // Limitar a largura do rótulo mantém a calha previsível em qualquer viewport;
 // o texto completo continua no tooltip e na tabela ao lado.
+// "2001:4860:4860::8888:443" é um endereço IPv6 VÁLIDO por si só — colado sem
+// colchetes, não há como o operador saber onde termina o endereço e começa a
+// porta. Mesmo problema em "::1:8420". Em IPv4 o limite é óbvio; em IPv6 não.
+// RFC 5952 §6: colchetes quando o endereço aparece junto da porta.
+function hostPorta(host, porta) {
+  const h = host || '';
+  const p = (porta === 0 || porta) ? String(porta) : '';
+  const alvo = h.includes(':') ? '[' + h + ']' : h;
+  return alvo + ':' + (p || '*');
+}
+
 function catAxisLabel(chart, max) {
   const w = (chart && chart.getWidth && chart.getWidth()) || 0;
   const teto = max || 180;
@@ -883,7 +894,7 @@ function wufwApp() {
     explainThisFlow() {
       const d = Alpine.store('traffic').detail;
       if (!d) return;
-      const msg = 'Por que o tráfego de ' + (d.src || d.key || '?') + ' para ' + (d.dst || '?') + ':' + (d.port || '?') + '/' + (d.proto || d.protocol || '?') + ' está sendo tratado assim?';
+      const msg = 'Por que o tráfego de ' + (d.src || d.key || '?') + ' para ' + hostPorta(d.dst, d.port) + '/' + (d.proto || d.protocol || '?') + ' está sendo tratado assim?';
       const a = Alpine.store('advisor');
       a.messages.push({ role: 'user', text: msg });
       a.loading = true;
@@ -1118,7 +1129,7 @@ function wufwTrafficPanel() {
     rowLabel(row) {
       switch (this.mode) {
         case 'flows':
-          return (row.src || '') + ' → ' + (row.dst || '') + ':' + (row.port || '*') + '/' + (row.proto || '') + ' [' + (row.dir || '') + ']' + (row.service ? ' ' + row.service : '');
+          return (row.src || '') + ' → ' + hostPorta(row.dst, row.port) + '/' + (row.proto || '') + ' [' + (row.dir || '') + ']' + (row.service ? ' ' + row.service : '');
         case 'sources': return row.key || row.src || '';
         case 'destinations': return row.key || row.dst || '';
         case 'ports': {

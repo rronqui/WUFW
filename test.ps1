@@ -578,6 +578,18 @@ try {
             $okVersao -and $okAviso
         } finally { Remove-Item -LiteralPath $solo -Recurse -Force -ErrorAction SilentlyContinue }
     }
+    Test-Check 'rotulo de fluxo coloca IPv6 entre colchetes' {
+        # "2001:4860:4860::8888:443" é um endereço IPv6 válido por si só: colado
+        # sem colchetes não dá para saber onde termina o host e começa a porta.
+        # Mesmo caso de "::1:8420". RFC 5952 §6.
+        $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'
+        if (-not (Test-Path -LiteralPath $js)) { return $false }
+        $src = Get-Content -LiteralPath $js -Raw
+        # A composição host:porta do rótulo de fluxo passa pelo helper.
+        ($src -match 'function hostPorta\(') -and
+        ($src -match "hostPorta\(row\.dst, row\.port\)") -and
+        ($src -match "includes\(':'\).*\[.*\+ h \+.*\]")
+    }
     Test-Check 'botao Copiar limite extrai a porta do alerta' {
         # O regex estava sem barras invertidas (/portas+(d+)/): nunca casava e o
         # botão rotulado "Copiar limite" copiava o 'deny' do fallback, bloqueando
