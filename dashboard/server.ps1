@@ -1198,7 +1198,34 @@ function Invoke-WufwDashboardRoute {
                         $history = Get-WufwHistory -Range $range
                     }
                 } catch { }
-                Send-WufwJsonResponse $response ($history | ConvertTo-Json -Depth 6 -Compress)
+                # Em 24h os buckets são os ticks crus, e cada tick carrega
+                # topSources/topPorts/alerts próprios — ~1 MiB de JSON por
+                # requisição num dia de coleta. Os gráficos leem só t/allow/drop
+                # de cada ponto; origens e portas vêm dos campos agregados no
+                # topo. Projetar aqui (e não em Get-WufwHistory) preserva o
+                # contrato que MCP e self-test dependem.
+                if ($history -is [Collections.IDictionary] -and $history.Contains('buckets')) {
+                    $history = [ordered]@{
+                        buckets = @(foreach ($b in @($history.buckets)) {
+                            [ordered]@{
+                                t     = "$($b.t)"
+                                total = [int]$b.total
+                                allow = [int]$b.allow
+                                drop  = [int]$b.drop
+                                'in'  = [int]$b.'in'
+                                out   = [int]$b.out
+                                noise = [int]$b.noise
+                                lost  = [int]$b.lost
+                            }
+                        })
+                        topSources = @($history.topSources)
+                        topPorts   = @($history.topPorts)
+                        alerts     = @($history.alerts)
+                        alertCount = [int]$history.alertCount
+                        range      = "$($history.range)"
+                    }
+                }
+                Send-WufwJsonResponse $response (ConvertTo-Json -InputObject $history -Depth 6 -Compress)
             }
             elseif ($path -eq '/api/advisor/config') {
                 if ($method -ne 'GET') { $response.StatusCode = 405; return }
@@ -1812,11 +1839,20 @@ function Invoke-WufwDashboardTick {
             'newsource'  { 'info' }
             default      { 'warning' }
         }
+        # A identidade do alerta é o INCIDENTE, não a contagem do momento. O id
+        # incluía $alert.Text, que carrega o contador ("(23 bloqueios TCP…)") e
+        # muda a cada tick de 2s: o frontend deduplica por id, então um único
+        # atacante gerava um card novo a cada tick e, com o corte em 50, expulsa
+        # do painel a varredura de OUTRA origem — justamente durante o ataque.
+        # Mesma chave que Get-WufwHistory já usa para colapsar episódios.
+        $alertPort = "$($alert.Port)"; if (-not $alertPort) { $alertPort = "$($alert.port)" }
+        $alertSource = if ($alert.Source) { "$($alert.Source)" } else { "$($alert.source)" }
         $shapedAlert = [ordered]@{
-            id       = "$kind|$($alert.Source)|$($alert.Text)"
+            id       = "$kind|$alertSource|$alertPort"
             kind     = $kind.ToLowerInvariant()
             type     = $kind.ToLowerInvariant()
-            source   = if ($alert.Source) { "$($alert.Source)" } else { "$($alert.source)" }
+            source   = $alertSource
+            port     = $alertPort
             text     = if ($alert.Text) { "$($alert.Text)" } else { "$($alert.text)" }
             evidence = if ($null -ne $alert.Evidence) { $alert.Evidence } else { $alert.evidence }
             severity = $sev

@@ -430,7 +430,7 @@ document.addEventListener('alpine:init', () => {
   Alpine.store('globalFilter', {
     from: null, to: null, port: null, notPort: null,
     proto: null, direction: null, action: null, app: null,
-    timeRange: null, label: null
+    label: null
   });
   // Erros de consulta por painel. Sem isto, uma falha de rede era engolida por
   // catch{} e o painel exibia o estado vazio — o usuário concluía que não havia
@@ -668,10 +668,6 @@ function wsDispatch(msg) {
       t.context = msg.data || '';
       break;
 
-    case 'elevation':
-      Alpine.store('ws').elevated = !!(msg.data && msg.data.elevated);
-      break;
-
     case 'events-lost':
       // Log inacessível / eventos perdidos — espelha no banner de blindspots
       {
@@ -899,7 +895,7 @@ function wufwApp() {
 
     clearAllFilters() {
       const gf = Alpine.store('globalFilter');
-      gf.from = gf.to = gf.port = gf.notPort = gf.proto = gf.direction = gf.action = gf.app = gf.timeRange = gf.label = null;
+      gf.from = gf.to = gf.port = gf.notPort = gf.proto = gf.direction = gf.action = gf.app = gf.label = null;
       Alpine.store('traffic').filterInput = null;
       // O texto pertence ao componente, enquanto o filtro aplicado pertence ao
       // store. Limpar só o store deixava o campo exibindo um filtro que já não
@@ -1228,8 +1224,12 @@ function wufwTrafficPanel(options = {}) {
       // As linhas visíveis trocam conforme a janela desliza. Resolver a cada
       // atualização (2s) seria uma rajada de consultas; a cada 10s acompanha
       // a tela sem pressionar o servidor, e o cache absorve a repetição.
+      // document.hidden só cobre a aba do navegador: o componente é
+      // instanciado 3x e as seções ficam no DOM com x-show, então as
+      // instâncias de seções FECHADAS também disparavam /api/resolve. Cada
+      // consulta bloqueia o laço único do servidor por até 1,2s.
       this._dnsTimer = setInterval(() => {
-        if (!document.hidden) this.resolverVisiveis();
+        if (!document.hidden && this.$root?.offsetParent !== null) this.resolverVisiveis();
       }, 10000);
       this.$nextTick(() => this.resolverVisiveis());
       // Init sparkline chart
@@ -1914,6 +1914,17 @@ function wufwRulesPanel() {
   return {
     expandedRule: null,
     get rules() { return Alpine.store('status').rules; },
+    // Tira o verbo do início do texto, já exibido no selo ao lado. Comparação
+    // literal em vez de RegExp: além do escape perdido, a ação vinda do estado
+    // seria interpolada crua num padrão.
+    textoDaRegra(r) {
+      const texto = String(r?.text ?? '');
+      const acao = String(r?.action ?? '');
+      if (acao && texto.toLowerCase().startsWith(acao.toLowerCase() + ' ')) {
+        return texto.slice(acao.length).trimStart();
+      }
+      return texto;
+    },
     toggleRule(i) {
       this.expandedRule = this.expandedRule === i ? null : i;
     },
@@ -1974,10 +1985,18 @@ function wufwExposurePanel() {
     },
 
     init() {
+      // Uma carga inicial alimenta o crachá da navegação sem o operador abrir a
+      // seção — é o ponto do crachá.
       this.carregar();
       // Serviços sobem e descem; um retrato de 10 minutos atrás não serve para
       // decidir. Reamostra devagar para não pagar a enumeração o tempo todo.
-      this.timer = setInterval(() => { if (!document.hidden) this.carregar(); }, 60000);
+      // A seção vive no DOM sob x-show: sem checar a visibilidade, a
+      // reamostragem seguia rodando para uma tela nunca aberta, e cada
+      // /api/exposure enumera todos os sockets TCP/UDP (mais Get-Process por
+      // ponto) dentro do laço único do servidor.
+      this.timer = setInterval(() => {
+        if (!document.hidden && this.$root?.offsetParent !== null) this.carregar();
+      }, 60000);
     },
     destroy() { if (this.timer) clearInterval(this.timer); },
 
@@ -2193,16 +2212,22 @@ function wufwLogsPanel() {
     renderHistogram() {
       if (!this.histChart) return;
       if (this.entries.length === 0) { clearChart(this.histChart); return; }
-      // Aggregate by minute
-      const counts = {};
+      // Agrega por minuto. A chave é o minuto absoluto (epoch/60000), não o
+      // texto "H:MM": a chave textual era ordenada com sort() lexicográfico,
+      // então "10:05" vinha antes de "9:05" e o eixo saía fora de ordem sempre
+      // que o log cruzava a hora 9→10 (ou o dia). O rótulo continua HH:MM.
+      const counts = new Map();
       this.entries.forEach(e => {
         if (!e.ts) return;
         const d = new Date(e.ts);
-        const key = d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0');
-        counts[key] = (counts[key] || 0) + 1;
+        if (isNaN(d)) return;
+        const minuto = Math.floor(d.getTime() / 60000);
+        counts.set(minuto, (counts.get(minuto) || 0) + 1);
       });
-      const keys = Object.keys(counts).sort();
-      const vals = keys.map(k => counts[k]);
+      const minutos = [...counts.keys()].sort((a, b) => a - b);
+      const keys = minutos.map(m => new Date(m * 60000)
+        .toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }));
+      const vals = minutos.map(m => counts.get(m));
       this.histChart.setOption({
         ...echartsTheme(),
         tooltip: { ...echartsTheme().tooltip },

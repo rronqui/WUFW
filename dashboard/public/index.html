@@ -654,8 +654,11 @@
                     <span class="rule-index" x-text="'#' + (r.index || i + 1)"></span>
                     <span class="badge" :class="r.action === 'allow' ? 'badge-success' : 'badge-danger'" x-text="r.action"></span>
                     <!-- O texto da regra já começa pela ação; repeti-la ao lado
-                         do selo era redundância visual em todas as linhas. -->
-                    <span class="rule-text mono" x-text="r.text.replace(new RegExp('^' + r.action + '\s+'), '')"></span>
+                         do selo era redundância visual em todas as linhas.
+                         Não usar RegExp aqui: em literal JS '\s' vira 's', o
+                         padrão virava ^denys+ e nunca casava — toda regra
+                         aparecia como "deny  deny to any port ...". -->
+                    <span class="rule-text mono" x-text="textoDaRegra(r)"></span>
                     <span x-show="r.expiresAt" class="badge badge-warning" x-text="formatExpiry(r.expiresAt)"></span>
                     <span class="rule-expand" aria-hidden="true" x-text="expandedRule === i ? '▲' : '▼'"></span>
                   </button>
@@ -1021,8 +1024,12 @@
                     <div class="chat-tables">
                       <template x-for="(tbl, ti) in msg.tables" :key="ti">
                         <table class="data-table data-table-compact">
-                          <thead><tr><template x-for="h in tbl.headers" :key="h"><th x-text="h"></th></template></tr></thead>
-                          <tbody><template x-for="(r, ri) in tbl.rows" :key="ri"><tr><template x-for="c in r" :key="c"><td x-text="c"></td></template></tr></template></tbody>
+                          <!-- Chave pelo índice, não pelo conteúdo: duas células
+                               iguais na mesma linha (dois "0", dois vazios) são
+                               comuns numa tabela do Consultor e produziam chave
+                               duplicada no x-for. -->
+                          <thead><tr><template x-for="(h, hi) in tbl.headers" :key="hi"><th x-text="h"></th></template></tr></thead>
+                          <tbody><template x-for="(r, ri) in tbl.rows" :key="ri"><tr><template x-for="(c, ci) in r" :key="ci"><td x-text="c"></td></template></tr></template></tbody>
                         </table>
                       </template>
                     </div>
