@@ -1033,7 +1033,10 @@ button.kpi:hover { border-color: var(--accent); }
 @media (max-width: 900px) {
   .shell { grid-template-columns: 1fr; }
   .sidenav {
-    position: sticky; top: var(--header-h); z-index: 80;
+    /* A topbar pode ganhar linhas conforme os pills quebram. Um top fixo
+       baseado nos 52px do desktop fazia esta barra sobrepor o cabeçalho ao
+       rolar em telas estreitas. */
+    position: static;
     flex-direction: row; overflow-x: auto; gap: 4px;
     padding: 8px; border-right: none; border-bottom: 1px solid var(--border);
     background: var(--bg-primary);
@@ -1050,7 +1053,10 @@ button.kpi:hover { border-color: var(--accent); }
 }
 @media (max-width: 600px) {
   .topbar { padding: 8px 12px; }
-  .topbar-status { order: 3; width: 100%; }
+  /* width:100% ainda encolhia por causa de flex:1 e deixava o pill de política
+     fora da viewport. flex-basis força uma linha completa e elimina o scroll
+     horizontal do documento. */
+  .topbar-status { order: 3; flex: 0 0 100%; width: 100%; }
   .topbar-actions { margin-left: 0; }
 }
 

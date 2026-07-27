@@ -1,32 +1,47 @@
 function Add-WufwHistoryTick {
     param($Summary, $Alerts = @(), [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
-    if (-not (Test-Path -LiteralPath $script:HistoryDir)) {
-        try { [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force -ErrorAction Stop) } catch { return }
+    $script:WufwHistoryLastWriteOk = $false
+    $mutex = [Threading.Mutex]::new($false, 'Local\wufw-history-write')
+    $held = $false
+    try {
+        try { $held = $mutex.WaitOne(2000) }
+        catch [Threading.AbandonedMutexException] { $held = $true }
+        if (-not $held) { return }
+        if (-not (Test-Path -LiteralPath $script:HistoryDir)) {
+            try { [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force -ErrorAction Stop) } catch { return }
+        }
+        $file = Join-Path $script:HistoryDir ($Now.ToString('yyyy-MM-dd') + '.jsonl')
+        $tick = [ordered]@{
+            t      = $Now.ToString('o')
+            total  = [int]$Summary.Total
+            allow  = [int]$Summary.Allowed
+            drop   = [int]$Summary.Dropped
+            'in'   = [int]$Summary.In.Total
+            out    = [int]$Summary.Out.Total
+            noise  = [int]$Summary.Noise
+            lost   = [int]$Summary.Lost
+            alerts = @($Alerts)
+            topSources = @(
+                foreach ($r in @($Summary.TopSources | Select-Object -First 10)) {
+                    [ordered]@{ key = "$($r.Key)"; total = [int]$r.Total; drop = [int]$r.Dropped }
+                }
+            )
+            topPorts = @(
+                foreach ($r in @($Summary.TopPorts | Select-Object -First 10)) {
+                    [ordered]@{ port = "$($r.Key)"; total = [int]$r.Total; drop = [int]$r.Dropped }
+                }
+            )
+        }
+        $line = ($tick | ConvertTo-Json -Compress -Depth 4)
+        try {
+            [IO.File]::AppendAllText($file, $line + "`n", [Text.UTF8Encoding]::new($false))
+            $script:WufwHistoryLastWriteOk = $true
+        } catch { $script:WufwHistoryLastWriteOk = $false }
     }
-    $file = Join-Path $script:HistoryDir ($Now.ToString('yyyy-MM-dd') + '.jsonl')
-    $tick = [ordered]@{
-        t      = $Now.ToString('o')
-        total  = [int]$Summary.Total
-        allow  = [int]$Summary.Allowed
-        drop   = [int]$Summary.Dropped
-        'in'   = [int]$Summary.In.Total
-        out    = [int]$Summary.Out.Total
-        noise  = [int]$Summary.Noise
-        lost   = [int]$Summary.Lost
-        alerts = @($Alerts)
-        topSources = @(
-            foreach ($r in @($Summary.TopSources | Select-Object -First 10)) {
-                [ordered]@{ key = "$($r.Key)"; total = [int]$r.Total; drop = [int]$r.Dropped }
-            }
-        )
-        topPorts = @(
-            foreach ($r in @($Summary.TopPorts | Select-Object -First 10)) {
-                [ordered]@{ port = "$($r.Key)"; total = [int]$r.Total; drop = [int]$r.Dropped }
-            }
-        )
+    finally {
+        if ($held) { try { [void]$mutex.ReleaseMutex() } catch { } }
+        $mutex.Dispose()
     }
-    $line = ($tick | ConvertTo-Json -Compress -Depth 4)
-    try { [IO.File]::AppendAllText($file, $line + "`n", [Text.UTF8Encoding]::new($false)) } catch { }
 }
 
 function Get-WufwHistory {
@@ -159,7 +174,18 @@ function Get-WufwHistory {
             $evid = 0
             try { $evid = [int]$(if ($null -ne $a.Evidence) { $a.Evidence } else { $a.evidence }) } catch { }
             $chave = "$tipo|$origem|$porta"
+            $continua = $false
             if ($abertos.ContainsKey($chave)) {
+                $cur = $abertos[$chave]
+                try {
+                    $ultimo = [DateTimeOffset]::Parse("$($cur.last)", [Globalization.CultureInfo]::InvariantCulture,
+                        [Globalization.DateTimeStyles]::RoundtripKind)
+                    # O tick é gravado a cada minuto. Uma lacuna maior que dois
+                    # ticks representa outro incidente, não um ataque contínuo.
+                    $continua = ($quando - $ultimo).TotalSeconds -le 120
+                } catch { $continua = $false }
+            }
+            if ($continua) {
                 $cur = $abertos[$chave]
                 $cur.last = $quando.ToString('o')
                 $cur.ticks = [int]$cur.ticks + 1

@@ -250,6 +250,9 @@ function Invoke-WufwAdvisor {
     #>
     param([string]$Message, [string]$AiEndpoint = $null, [string]$AiKey = $null, [string]$AiModel = $null)
 
+    if ([string]::IsNullOrWhiteSpace($Message)) { throw 'a pergunta do consultor não pode ser vazia.' }
+    if ($Message.Length -gt 4096) { throw 'a pergunta do consultor excede 4096 caracteres.' }
+
     # Se AiEndpoint não foi passado, tenta advisor.json
     $config = $null
     try { $config = Get-WufwAdvisorConfig } catch { }
@@ -582,7 +585,11 @@ function Invoke-WufwAdvisorLlm {
         $stateLines += "defaults: incoming=$($state.defaults.incoming), outgoing=$($state.defaults.outgoing)"
         $stateLines += "logging: $($state.logging)"
         $stateLines += "regras: $(@($state.rules).Count) declaradas"
-        foreach ($r in @($state.rules)) { $stateLines += "  - $(ConvertTo-WufwRuleString $r)" }
+        $contextRules = @($state.rules | Select-Object -First 100)
+        foreach ($r in $contextRules) { $stateLines += "  - $(ConvertTo-WufwRuleString $r)" }
+        if (@($state.rules).Count -gt $contextRules.Count) {
+            $stateLines += "  - ... $(@($state.rules).Count - $contextRules.Count) regra(s) adicionais omitidas do contexto"
+        }
     }
     $systemPrompt = @"
 Voce e o Consultor WUFW, assistente especialista em firewall Windows.

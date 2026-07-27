@@ -44,6 +44,23 @@ $manifestPath = Join-Path $resolvedInstall 'install-manifest.json'
 $manifest = $null
 if (Test-Path -LiteralPath $manifestPath) {
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ([int]$manifest.version -ne 1 -or -not $manifest.installDir -or
+        [IO.Path]::GetFullPath("$($manifest.installDir)") -ne $resolvedInstall) {
+        throw "o manifesto em '$manifestPath' não corresponde ao diretório solicitado; remoção recusada."
+    }
+}
+elseif (Test-Path -LiteralPath $resolvedInstall -PathType Container) {
+    # -InstallDir é entrada do usuário e a operação termina em remoção
+    # recursiva. Sem manifesto, só aceitamos o conjunto mínimo inequívoco de
+    # uma instalação/atualização legada do WUFW; um diretório arbitrário jamais
+    # pode ser apagado apenas porque foi passado na linha de comando.
+    $legacyMarkers = @('wufw.ps1', 'wufw.cmd', 'uninstall.ps1', 'uninstall.cmd')
+    $missingMarkers = @($legacyMarkers | Where-Object {
+        -not (Test-Path -LiteralPath (Join-Path $resolvedInstall $_) -PathType Leaf)
+    })
+    if ($missingMarkers.Count -gt 0) {
+        throw "o diretório '$resolvedInstall' não contém um manifesto WUFW válido nem os arquivos mínimos de uma instalação; remoção recusada."
+    }
 }
 
 if (-not $Force) {

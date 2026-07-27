@@ -182,11 +182,11 @@ if ($PSCmdlet.ShouldProcess($resolvedInstall, 'Instalar wufw')) {
                 if (Test-Path -LiteralPath $saved) { Copy-Item -LiteralPath $saved -Destination $target -Force }
             }
             $savedDashboard = Join-Path $backup 'dashboard'
+            $targetDashboard = Join-Path $resolvedInstall 'dashboard'
+            if (Test-Path -LiteralPath $targetDashboard) {
+                Remove-Item -LiteralPath $targetDashboard -Recurse -Force
+            }
             if (Test-Path -LiteralPath $savedDashboard) {
-                $targetDashboard = Join-Path $resolvedInstall 'dashboard'
-                if (Test-Path -LiteralPath $targetDashboard) {
-                    Remove-Item -LiteralPath $targetDashboard -Recurse -Force
-                }
                 Copy-Item -LiteralPath $savedDashboard -Destination $targetDashboard -Recurse -Force
             }
         }

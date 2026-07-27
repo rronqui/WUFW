@@ -225,6 +225,15 @@ try {
         $LASTEXITCODE -eq 0 -and $obj.data.valid -and $obj.data.rules -eq 1 -and
         -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
     }
+    Test-Check 'validate recusa tipos JSON que mudariam a política por coerção' {
+        $fixture = Join-Path $testData 'invalid-types.json'
+        $state = Write-TestState
+        $state.enabled = 'false'
+        [IO.File]::WriteAllText($fixture,($state|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
+        Remove-Item -LiteralPath (Join-Path $testData 'wufw') -Recurse -Force
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main validate $fixture 2>&1 | Out-String
+        $LASTEXITCODE -eq 1 -and $out -match 'booleano JSON'
+    }
     Test-Check 'init apenas visualiza e não grava estado' {
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json init web-server | Out-String
         $obj = $raw | ConvertFrom-Json
@@ -676,6 +685,15 @@ try {
         $corpo = ($src -split 'function Read-WufwDashboardLogTail')[1]
         $corpo = ($corpo -split "`nfunction ")[0]
         ($corpo -match "ErrorActionPreference = 'Stop'") -and ($corpo -match 'catch \{ return @\(\) \}')
+    }
+    Test-Check 'desinstalador recusa diretório arbitrário mesmo com Force' {
+        $target = Join-Path $testData 'nao-e-wufw'
+        [IO.Directory]::CreateDirectory($target) | Out-Null
+        [IO.File]::WriteAllText((Join-Path $target 'important.txt'),'preservar')
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'uninstall.ps1') `
+            -WhatIf -Force -InstallDir $target 2>&1 | Out-String
+        $LASTEXITCODE -ne 0 -and $out -match 'remoção recusada' -and
+        (Test-Path -LiteralPath (Join-Path $target 'important.txt'))
     }
 }
 finally {

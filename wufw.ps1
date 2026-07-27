@@ -379,6 +379,11 @@ function ConvertTo-WufwNormalizedState {
     foreach ($k in $default.Keys) {
         if (-not $State.Contains($k)) { $State[$k] = $default[$k] }
     }
+    # Versões anteriores de ConvertTo-WufwHashtable deixavam um array vazio
+    # desaparecer no pipeline e persistiam knownApps como null. É um estado
+    # produzido pelo próprio WUFW, portanto migre-o na leitura; a validação
+    # direta continua recusando null em novos documentos.
+    if ($null -eq $State.knownApps) { $State.knownApps = @() }
     $State.rules = @($State.rules)
     $legacyOccurrence = @{}
     foreach ($rule in @($State.rules)) {
@@ -404,13 +409,42 @@ function ConvertTo-WufwNormalizedState {
 function Assert-WufwStateValid {
     param($State)
     if ($null -eq $State -or $State -isnot [System.Collections.IDictionary]) { throw 'o estado não é um objeto JSON válido.' }
-    if ([int]$State.version -gt $script:StateVersion) { throw "estado criado por uma versão mais nova do wufw ($($State.version))." }
+    $stateVersion = 0
+    if ($State.version -is [string] -or -not [int]::TryParse("$($State.version)", [ref]$stateVersion) -or $stateVersion -lt 1) {
+        throw "versão de estado inválida: '$($State.version)'."
+    }
+    if ($stateVersion -gt $script:StateVersion) { throw "estado criado por uma versão mais nova do wufw ($($State.version))." }
+    foreach ($field in @('enabled', 'ipv6')) {
+        if ($State[$field] -isnot [bool]) {
+            throw "campo '$field' precisa ser booleano JSON (true ou false), sem aspas."
+        }
+    }
+    $generation = 0
+    if ($State.generation -is [string] -or -not [int]::TryParse("$($State.generation)", [ref]$generation) -or
+        $generation -lt 0 -or $generation -ge [int]::MaxValue) {
+        throw "geração inválida no estado: '$($State.generation)'."
+    }
+    if ($State.defaults -isnot [System.Collections.IDictionary]) { throw "campo 'defaults' precisa ser um objeto JSON." }
     if ($State.logging -notin @('off', 'low', 'medium', 'high', 'full')) { throw "nível de logging inválido no estado: '$($State.logging)'." }
+    if ($State.appDefault -notin @('skip', 'allow', 'deny', 'reject')) { throw "appDefault inválido no estado: '$($State.appDefault)'." }
+    if ($null -eq $State.knownApps -or $State.knownApps -is [string] -or $State.knownApps -isnot [System.Collections.IEnumerable]) {
+        throw "campo 'knownApps' precisa ser um array JSON."
+    }
+    if (@($State.knownApps).Count -gt 10000) { throw 'knownApps excede o limite de 10000 entradas.' }
+    foreach ($knownApp in @($State.knownApps)) {
+        if ($knownApp -isnot [string] -or [string]::IsNullOrWhiteSpace($knownApp) -or $knownApp.Length -gt 256) {
+            throw 'knownApps contém um nome inválido.'
+        }
+    }
     foreach ($d in @('incoming', 'outgoing', 'routed')) {
         if ($State.defaults[$d] -notin @('allow', 'deny', 'reject')) { throw "política '$d' inválida no estado." }
     }
-    if ([int]$State.limitSeconds -lt 5 -or [int]$State.limitSeconds -gt 3600) { throw 'limitSeconds precisa estar entre 5 e 3600.' }
-    if ([int]$State.limitHits -lt 2 -or [int]$State.limitHits -gt 1000) { throw 'limitHits precisa estar entre 2 e 1000.' }
+    $limitSeconds = 0
+    if ($State.limitSeconds -is [string] -or -not [int]::TryParse("$($State.limitSeconds)", [ref]$limitSeconds) -or
+        $limitSeconds -lt 5 -or $limitSeconds -gt 3600) { throw 'limitSeconds precisa ser um inteiro JSON entre 5 e 3600.' }
+    $limitHits = 0
+    if ($State.limitHits -is [string] -or -not [int]::TryParse("$($State.limitHits)", [ref]$limitHits) -or
+        $limitHits -lt 2 -or $limitHits -gt 1000) { throw 'limitHits precisa ser um inteiro JSON entre 2 e 1000.' }
     if (@($State.rules).Count -gt 10000) { throw 'o estado excede o limite de 10000 regras.' }
     $seq = 1
     $ids = @{}
@@ -461,7 +495,10 @@ function ConvertTo-WufwHashtable {
         return $h
     }
     if ($InputObject -is [object[]]) {
-        return @(foreach ($i in $InputObject) { ConvertTo-WufwHashtable $i })
+        # A saída de funções PowerShell é enumerada. Sem a vírgula unária, um
+        # array JSON vazio desaparece no pipeline e vira $null dentro do objeto,
+        # quebrando a migração de estados válidos com knownApps/rules vazios.
+        return ,@(foreach ($i in $InputObject) { ConvertTo-WufwHashtable $i })
     }
     return $InputObject
 }
@@ -512,11 +549,12 @@ function Backup-WufwState {
 }
 
 function Invoke-WufwLocked {
-    param([scriptblock]$Body)
+    param([scriptblock]$Body, [int]$TimeoutMilliseconds = 15000)
+    if ($TimeoutMilliseconds -lt 1) { throw 'timeout do lock precisa ser positivo.' }
     $mutex = New-Object System.Threading.Mutex($false, 'Global\wufw-state-lock')
     $held = $false
     try {
-        try { $held = $mutex.WaitOne(15000) }
+        try { $held = $mutex.WaitOne($TimeoutMilliseconds) }
         catch [System.Threading.AbandonedMutexException] {
             # Uma execução anterior morreu segurando o lock. A exceção significa
             # que ESTE processo adquiriu o mutex; o estado em disco é sempre
@@ -524,6 +562,22 @@ function Invoke-WufwLocked {
             $held = $true
         }
         if (-not $held) { throw 'outra instância do wufw está em execução (timeout do lock).' }
+        & $Body
+    }
+    finally {
+        if ($held) { try { [void]$mutex.ReleaseMutex() } catch { } }
+        $mutex.Dispose()
+    }
+}
+
+function Invoke-WufwLearningLocked {
+    param([scriptblock]$Body, [int]$TimeoutMilliseconds = 60000)
+    $mutex = New-Object System.Threading.Mutex($false, 'Global\wufw-learning-lock')
+    $held = $false
+    try {
+        try { $held = $mutex.WaitOne($TimeoutMilliseconds) }
+        catch [System.Threading.AbandonedMutexException] { $held = $true }
+        if (-not $held) { throw 'outra operação de aprendizagem está em execução (timeout do lock).' }
         & $Body
     }
     finally {
@@ -848,12 +902,6 @@ function Test-WufwProtoFull {
     if (-not $Set.Other) { return $false }
     foreach ($p in $script:ProtoUniverse) { if ($Set.Names -notcontains $p) { return $false } }
     return $true
-}
-
-function ConvertTo-WufwProtoDisplay {
-    param($Set)
-    if (Test-WufwProtoFull $Set) { return 'any' }
-    return (@($Set.Names) -join '/')
 }
 
 # ---------------------------------------------------------------------------
@@ -1436,7 +1484,10 @@ function Update-WufwTemporaryRuleTask {
 }
 
 function Invoke-WufwExpireTemporaryRules {
-    Invoke-WufwLocked {
+    # A expiração pode coincidir com outra mutação longa. Como o trigger Once
+    # não tenta novamente por conta própria, aguarde o lock pelo limite de
+    # execução da tarefa em vez de abandonar regras temporárias para sempre.
+    Invoke-WufwLocked -TimeoutMilliseconds 540000 {
         Assert-WufwAdmin
         $state = Get-WufwState
         $expired = @(Remove-WufwExpiredRulesFromState $state)
@@ -1639,6 +1690,7 @@ function Sync-WufwFirewall {
         }
         try { Set-WufwBaselineFileRaw $baselineRaw } catch { }
         try { Set-WufwState $previousState } catch { }
+        try { Update-WufwLimitWatcher $previousState } catch { }
         try { Update-WufwTemporaryRuleTask $previousState } catch { }
         throw "falha ao aplicar a configuração; a nova geração foi revertida: $($_.Exception.Message)"
     }
@@ -2163,7 +2215,12 @@ function Update-WufwLimitWatcher {
     $wantedArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$($script:ScriptPath)`" internal watch-limits"
     if ($task) {
         $actionNow = @($task.Actions)[0]
-        if ($actionNow -and "$($actionNow.Execute)" -eq "$exe" -and "$($actionNow.Arguments)" -eq $wantedArgs) { return }
+        if ($actionNow -and "$($actionNow.Execute)" -eq "$exe" -and "$($actionNow.Arguments)" -eq $wantedArgs) {
+            if ("$($task.State)" -ne 'Running') {
+                Start-ScheduledTask -TaskName 'wufw-limit-watcher' -ErrorAction Stop
+            }
+            return
+        }
         Stop-WufwLimitWatcher
     }
     $action = New-ScheduledTaskAction -Execute $exe -Argument $wantedArgs
@@ -2178,11 +2235,10 @@ function Update-WufwLimitWatcher {
 function Invoke-WufwLimitWatch {
     Assert-WufwAdmin
     $state = Get-WufwState
-    $window = [int]$state.limitSeconds
-    $hits = [int]$state.limitHits
     $reader = New-WufwTrafficReader -Filter @{ Source = 'file' } -FromEnd $true
     $seen = @{}
     $blocked = @{}
+    $policyDigest = $null
 
     Get-NetFirewallRule -Group 'wufw-limit' -PolicyStore PersistentStore -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
 
@@ -2196,6 +2252,24 @@ function Invoke-WufwLimitWatch {
                 Remove-NetFirewallRule -ErrorAction SilentlyContinue
             return
         }
+
+        $window = [int]$state.limitSeconds
+        $hits = [int]$state.limitHits
+        $currentPolicyDigest = Get-WufwStableId (([ordered]@{
+            window = $window
+            hits = $hits
+            rules = @($targets)
+        } | ConvertTo-Json -Depth 12 -Compress))
+        if ($null -ne $policyDigest -and $currentPolicyDigest -ne $policyDigest) {
+            # O processo do watcher sobrevive a edições do estado. Contagens
+            # indexadas pela lista anterior não podem migrar para outra regra,
+            # e bloqueios da política antiga não podem continuar ativos.
+            Get-NetFirewallRule -Group 'wufw-limit' -PolicyStore PersistentStore -ErrorAction SilentlyContinue |
+                Remove-NetFirewallRule -ErrorAction SilentlyContinue
+            $seen = @{}
+            $blocked = @{}
+        }
+        $policyDigest = $currentPolicyDigest
 
         foreach ($e in @(Read-WufwTrafficEntries $reader)) {
             if ($e.Action -ne 'ALLOW' -or $e.Path -ne 'RECEIVE') { continue }
@@ -2866,8 +2940,20 @@ function New-WufwTimedRecovery {
 
 function Remove-WufwTimedRecovery {
     param($Manifest)
-    if ($Manifest.taskName) { Unregister-ScheduledTask -TaskName $Manifest.taskName -Confirm:$false -ErrorAction SilentlyContinue }
-    if ($Manifest.token) { Remove-Item -LiteralPath (Get-WufwRecoveryPath $Manifest.token) -Force -ErrorAction SilentlyContinue }
+    if ($Manifest.taskName) {
+        $task = Get-ScheduledTask -TaskName $Manifest.taskName -ErrorAction SilentlyContinue
+        if ($task) {
+            Unregister-ScheduledTask -TaskName $Manifest.taskName -Confirm:$false -ErrorAction Stop
+        }
+        if (Get-ScheduledTask -TaskName $Manifest.taskName -ErrorAction SilentlyContinue) {
+            throw "a tarefa de rollback '$($Manifest.taskName)' não pôde ser desarmada."
+        }
+    }
+    if ($Manifest.token) {
+        $path = Get-WufwRecoveryPath $Manifest.token
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+        if (Test-Path -LiteralPath $path) { throw "o manifesto de rollback '$path' não pôde ser removido." }
+    }
 }
 
 function Get-WufwRecoveryManifest {
@@ -2894,10 +2980,18 @@ function Resolve-WufwRecoveryToken {
 function Invoke-WufwRollbackRecovery {
     param([string]$Token)
     Assert-WufwAdmin
-    $Token = Resolve-WufwRecoveryToken $Token
-    $manifest = Get-WufwRecoveryManifest $Token
-    Invoke-WufwLocked { Sync-WufwFirewall $manifest.state }
-    Remove-WufwTimedRecovery $manifest
+    $result = @{ Token = $null; Manifest = $null }
+    # Uma tarefa pode vencer enquanto outra mutação ainda segura o lock. O
+    # rollback agendado precisa esperar essa seção crítica terminar; o timeout
+    # curto padrão faria a tarefa sair definitivamente sem restaurar o estado.
+    Invoke-WufwLocked -TimeoutMilliseconds 540000 {
+        $result.Token = Resolve-WufwRecoveryToken $Token
+        $result.Manifest = Get-WufwRecoveryManifest $result.Token
+        Sync-WufwFirewall $result.Manifest.state
+        Remove-WufwTimedRecovery $result.Manifest
+    }
+    $Token = "$($result.Token)"
+    $manifest = $result.Manifest
     Set-WufwResultData ([ordered]@{ token=$Token; rolledBack=$true; restoredDigest=(Get-WufwStateDigest $manifest.state) })
     Write-Wufw "Rollback '$Token' executado; estado anterior restaurado." 'Yellow'
 }
@@ -2905,9 +2999,13 @@ function Invoke-WufwRollbackRecovery {
 function Invoke-WufwConfirmRecovery {
     param([string]$Token)
     Assert-WufwAdmin
-    $Token = Resolve-WufwRecoveryToken $Token
-    $manifest = Get-WufwRecoveryManifest $Token
-    Remove-WufwTimedRecovery $manifest
+    $result = @{ Token = $null }
+    Invoke-WufwLocked {
+        $result.Token = Resolve-WufwRecoveryToken $Token
+        $manifest = Get-WufwRecoveryManifest $result.Token
+        Remove-WufwTimedRecovery $manifest
+    }
+    $Token = "$($result.Token)"
     Set-WufwResultData ([ordered]@{ token=$Token; confirmed=$true })
     Write-Wufw "Alteração '$Token' confirmada; rollback cancelado." 'Green'
 }
@@ -2924,12 +3022,24 @@ function Show-WufwRecovery {
 function Clear-WufwTimedRecoveries {
     Assert-WufwAdmin
     foreach($file in @(Get-ChildItem -LiteralPath $script:RecoveryDir -Filter '*.json' -ErrorAction SilentlyContinue)) {
-        try { $m=Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8|ConvertFrom-Json; if($m.taskName){Unregister-ScheduledTask -TaskName $m.taskName -Confirm:$false -ErrorAction SilentlyContinue} }
-        catch { }
-        Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue
+        $taskName = "wufw-rollback-$($file.BaseName)"
+        try {
+            $m = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($m.taskName -and "$($m.taskName)" -like 'wufw-rollback-*') { $taskName = "$($m.taskName)" }
+        } catch { }
+        if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
+        }
+        if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+            throw "a tarefa de rollback '$taskName' não pôde ser removida."
+        }
+        Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
     }
     foreach($task in @(Get-ScheduledTask -ErrorAction SilentlyContinue|Where-Object TaskName -like 'wufw-rollback-*')) {
-        Unregister-ScheduledTask -TaskName $task.TaskName -Confirm:$false -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $task.TaskName -Confirm:$false -ErrorAction Stop
+    }
+    if (@(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object TaskName -like 'wufw-rollback-*').Count -gt 0) {
+        throw 'uma ou mais tarefas de rollback permaneceram registradas.'
     }
 }
 
@@ -3187,8 +3297,9 @@ function Resolve-WufwLearningSelection {
 
 function Invoke-WufwLearnCommand {
     param([string[]]$Tokens)
-    $sub = if ($Tokens.Count) { "$($Tokens[0])".ToLowerInvariant() } else { 'status' }
-    switch ($sub) {
+    Invoke-WufwLearningLocked {
+      $sub = if ($Tokens.Count) { "$($Tokens[0])".ToLowerInvariant() } else { 'status' }
+      switch ($sub) {
         'start' {
             $duration=[TimeSpan]::FromMinutes(15); $source='file'; $i=1
             while($i -lt $Tokens.Count) {
@@ -3296,7 +3407,8 @@ function Invoke-WufwLearnCommand {
             Write-Wufw $(if($script:Opt.DryRun){'[dry-run] sessão e revisão seriam descartadas.'}else{'Sessão e revisão descartadas.'}) 'Yellow'
             break
         }
-        default { throw 'uso: wufw learn start|status|stop|review|apply|discard' }
+          default { throw 'uso: wufw learn start|status|stop|review|apply|discard' }
+      }
     }
 }
 
@@ -7307,6 +7419,19 @@ function Invoke-WufwSelfTest {
         $b=(ConvertTo-WufwNormalizedState (ConvertTo-WufwHashtable $s)).rules[0].id
         $a -eq $b -and $a -match '^r-[a-f0-9]{32}$'
     }
+    Test-Case 'estado: arrays JSON vazios permanecem arrays' {
+        $s = ConvertTo-WufwHashtable (New-WufwDefaultState)
+        $null -ne $s.knownApps -and $s.knownApps -is [object[]] -and
+        $s.knownApps.Count -eq 0 -and $null -ne $s.rules -and
+        $s.rules -is [object[]] -and $s.rules.Count -eq 0
+    }
+    Test-Case 'estado: booleano e inteiro em string são recusados' {
+        $a=New-WufwDefaultState; $a.enabled='false'
+        $badBool=try { Assert-WufwStateValid $a; $false } catch { $_.Exception.Message -match 'booleano JSON' }
+        $b=New-WufwDefaultState; $b.limitHits='6'
+        $badInt=try { Assert-WufwStateValid $b; $false } catch { $_.Exception.Message -match 'inteiro JSON' }
+        $badBool -and $badInt
+    }
     Test-Case 'parse: perfil, tipo, programa e serviço' {
         $r=ConvertFrom-WufwRuleTokens @('allow','443/tcp','profile','private,domain','interface-type','wireless','program','C:\Windows\System32\svchost.exe','service','Dnscache')
         $r.profile -eq 'private,domain' -and $r.interfaceType -eq 'wireless' -and $r.program -like '*svchost.exe' -and $r.service -eq 'Dnscache'
@@ -7458,7 +7583,8 @@ function Invoke-WufwSelfTest {
             $file = Join-Path $script:HistoryDir '2026-07-24.jsonl'
             $line = (Get-Content -LiteralPath $file -Raw).Trim()
             $obj = $line | ConvertFrom-Json
-            $obj.total -eq 10 -and $obj.drop -eq 3 -and $obj.alerts.Count -eq 1
+            $obj.total -eq 10 -and $obj.drop -eq 3 -and
+            $obj.alerts.Count -eq 1 -and $script:WufwHistoryLastWriteOk
         } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
     }
     Test-Case 'history: leitura 24h retorna dados' {
@@ -7618,11 +7744,17 @@ function Invoke-WufwSelfTest {
         }
         $valid
     }
+    Test-Case 'advisor: entrada excessiva é recusada antes de consultar endpoint' {
+        try { [void](Invoke-WufwAdvisor -Message ('x' * 4097) -AiEndpoint 'http://127.0.0.1:1/v1'); $false }
+        catch { $_.Exception.Message -match '4096' }
+    }
 
     Test-Case 'server: protocolo WS traffic tem campos obrigatórios' {
-        $msg = New-WufwWsTrafficMessage -Summary @{Total=10;Allowed=7;Dropped=3;In=@{Total=8};Out=@{Total=2};Noise=2;Lost=0;TopFlows=@();TopSources=@();TopDestinations=@();TopPorts=@();TopProtocols=@();TopApps=@();FlowCount=0;OtherFlows=0;NoPortCount=0} -Sparkline @(1,2,3) -EffectiveSeconds 30
+        $msg = New-WufwWsTrafficMessage -Summary @{Total=10;Allowed=7;Dropped=3;In=@{Total=8};Out=@{Total=2};Noise=2;Lost=0;TopFlows=@();TopSources=@();TopDestinations=@();TopPorts=@();TopProtocols=@();TopApps=@();FlowCount=0;OtherFlows=0;NoPortCount=0} -Sparkline @(1,2,3) -EffectiveSeconds 30 -CapHit $true -HistoryPaused $true
         $obj = $msg | ConvertFrom-Json
-        $obj.type -eq 'traffic' -and $obj.data.total -eq 10 -and $obj.data.rate -ne $null
+        $obj.type -eq 'traffic' -and $obj.data.total -eq 10 -and
+        $obj.data.rate -ne $null -and $obj.data.capHit -eq $true -and
+        $obj.data.historyPaused -eq $true
     }
     Test-Case 'server: traffic rows em minúsculo para o frontend' {
         $flow = @{ Key='a|b|80|TCP|IN'; Total=5; Dropped=2; Allowed=3; Src='1.2.3.4'; Dst='5.6.7.8'; Port='80'; Proto='TCP'; Dir='IN'; Service='HTTP'; Class='internet'; App=$null }
@@ -7652,6 +7784,38 @@ function Invoke-WufwSelfTest {
         $shared = New-WufwDashboardShared
         $shared.Window -eq 60 -and $shared.Paused -eq $false -and $shared.Clients -ne $null
     }
+    Test-Case 'server: preferências de abas são isoladas e validadas atomicamente' {
+        $a=[ordered]@{Window=60;Paused=$false;DropsOnly=$false;AllowsOnly=$false;ShowNoise=$false;Mode='flows';RuntimeFilter=$null}
+        $b=[ordered]@{Window=60;Paused=$false;DropsOnly=$false;AllowsOnly=$false;ShowNoise=$false;Mode='flows';RuntimeFilter=$null}
+        Set-WufwDashboardViewState $a ([pscustomobject]@{window=300;dropsOnly=$true})
+        $isolado = $a.Window -eq 300 -and $a.DropsOnly -and $b.Window -eq 60 -and -not $b.DropsOnly
+        $invalido = try {
+            Set-WufwDashboardViewState $a ([pscustomobject]@{window=900;paused='false'})
+            $false
+        } catch { $true }
+        $isolado -and $invalido -and $a.Window -eq 300 -and $a.Paused -eq $false
+    }
+    Test-Case 'server: filtro visual não mistura drops e allows entre abas' {
+        $now=[DateTimeOffset]::UtcNow
+        $entries=@(
+            [pscustomobject]@{Time=$now;Action='DROP'}
+            [pscustomobject]@{Time=$now;Action='ALLOW'}
+        )
+        $drop=[ordered]@{Window=60;DropsOnly=$true;AllowsOnly=$false;RuntimeFilter=$null}
+        $allow=[ordered]@{Window=60;DropsOnly=$false;AllowsOnly=$true;RuntimeFilter=$null}
+        $d=@(Get-WufwDashboardVisibleEntries $entries $drop $now)
+        $a=@(Get-WufwDashboardVisibleEntries $entries $allow $now)
+        $d.Count -eq 1 -and $d[0].Action -eq 'DROP' -and
+        $a.Count -eq 1 -and $a[0].Action -eq 'ALLOW'
+    }
+    Test-Case 'server: origem web precisa ser a mesma interface local' {
+        $same=[pscustomobject]@{Headers=@{Origin='http://localhost:8420'};LocalEndPoint=[pscustomobject]@{Port=8420}}
+        $evil=[pscustomobject]@{Headers=@{Origin='https://example.invalid'};LocalEndPoint=[pscustomobject]@{Port=8420}}
+        $tool=[pscustomobject]@{Headers=@{};LocalEndPoint=[pscustomobject]@{Port=8420}}
+        (Test-WufwDashboardRequestOrigin $same) -and
+        -not (Test-WufwDashboardRequestOrigin $evil) -and
+        (Test-WufwDashboardRequestOrigin $tool)
+    }
     Test-Case 'history: faixa 24h inclui o arquivo do dia anterior' {
         # Arquivos são nomeados em UTC; a faixa não pode ser recortada no fuso
         # local, senão em UTC-n o primeiro dia da janela some inteiro.
@@ -7664,6 +7828,24 @@ function Invoke-WufwSelfTest {
             foreach ($h in 20, 12, 1) { Add-WufwHistoryTick -Summary $summary -Alerts @() -Now $now.AddHours(-$h) }
             @((Get-WufwHistory -Range '24h').buckets).Count -eq 3
         } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
+    }
+    Test-Case 'history: alertas separados no tempo são incidentes distintos' {
+        $oldRoot=$script:Root; $script:Root=Join-Path $env:TEMP ('wufw-hist-' + [guid]::NewGuid().ToString('N'))
+        $script:HistoryDir=Join-Path $script:Root 'history'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force)
+            $now=[DateTimeOffset]::UtcNow
+            $summary=@{Total=1;Allowed=0;Dropped=1;In=@{Total=1};Out=@{Total=0};Noise=0;Lost=0}
+            $alert=@{Type='portscan';Source='203.0.113.9';Evidence=20;Text='scan'}
+            Add-WufwHistoryTick $summary @($alert) $now.AddMinutes(-11)
+            Add-WufwHistoryTick $summary @($alert) $now.AddMinutes(-10)
+            Add-WufwHistoryTick $summary @($alert) $now.AddMinutes(-1)
+            $events=@((Get-WufwHistory -Range '24h').alerts)
+            $events.Count -eq 2 -and @($events.ticks | Sort-Object) -join ',' -eq '1,2'
+        } finally {
+            if(Test-Path $script:Root){Remove-Item $script:Root -Recurse -Force}
+            $script:Root=$oldRoot; $script:HistoryDir=Join-Path $script:Root 'history'
+        }
     }
     Test-Case 'summary: porta com dois protocolos lista os dois' {
         # 443 carrega TCP e QUIC/UDP. O Extra do bump só vale na criação da
@@ -8695,6 +8877,8 @@ if ($script:WufwShowVersion -or $firstToken -in @('self-test', 'help', '--help',
 
 $exitCode = 0
 $pendingRecovery = $null
+$timedRecoveryRequested = $false
+$recoveryHolder = @{ Manifest = $null }
 try {
     if ($script:InputError) { throw $script:InputError }
     if ($script:Opt.Json -and $firstToken -eq 'self-test') { throw '--json não é suportado por self-test; execute os testes em saída textual.' }
@@ -8713,7 +8897,7 @@ try {
             -or ($firstToken -eq 'learn' -and $tokens.Count -gt 1 -and "$($tokens[1])".ToLowerInvariant() -eq 'apply') `
             -or $firstToken -eq 'cleanup'
         if (-not $timedAllowed) { throw "--confirm-within não é suportado para '$firstToken'; ele protege somente mutações declarativas restauráveis." }
-        $pendingRecovery = New-WufwTimedRecovery -Seconds $script:Opt.ConfirmWithin -CommandText (@($tokens) -join ' ')
+        $timedRecoveryRequested = $true
     }
     if ($script:WufwShowVersion) { Set-WufwResultData ([ordered]@{version=$script:WufwVersion}); Write-Wufw "wufw $($script:WufwVersion)"; }
     elseif ($script:Opt.Dashboard) {
@@ -8724,6 +8908,28 @@ try {
         Start-WufwDashboard -Port $script:DashboardPort -NoOpen:$script:Opt.NoOpen -AiEndpoint $script:Opt.AiEndpoint
     }
     elseif ($tokens.Count -eq 0) { Show-WufwHelp }
+    elseif ($timedRecoveryRequested) {
+        # O snapshot de recuperação e a mutação formam uma única seção crítica.
+        # Sem o lock externo, outra instância podia comprometer uma mudança
+        # entre os dois passos e o rollback desta execução desfaria também a
+        # alteração concorrente. Os locks internos são reentrantes no mesmo
+        # thread e continuam protegendo os caminhos chamados isoladamente.
+        $timedMutation = {
+            Invoke-WufwLocked {
+                $recoveryHolder.Manifest = New-WufwTimedRecovery -Seconds $script:Opt.ConfirmWithin -CommandText (@($tokens) -join ' ')
+                Invoke-WufwMain @($tokens.ToArray())
+            }
+        }
+        if ($firstToken -eq 'learn') {
+            # learn apply usa sempre a ordem learning -> state. Preservá-la
+            # também aqui evita deadlock com uma aplicação concorrente.
+            Invoke-WufwLearningLocked $timedMutation
+        }
+        else {
+            & $timedMutation
+        }
+        $pendingRecovery = $recoveryHolder.Manifest
+    }
     else { Invoke-WufwMain @($tokens.ToArray()) }
     if ($pendingRecovery) {
         Write-Wufw "Rollback armado: token $($pendingRecovery.token), expira em $($pendingRecovery.expiresAt). Confirme com: wufw confirm $($pendingRecovery.token)" 'Yellow'
@@ -8732,8 +8938,17 @@ try {
     $exitCode = $script:RequestedExitCode
 }
 catch {
-    if ($pendingRecovery) { Remove-WufwTimedRecovery $pendingRecovery }
-    Write-WufwError $_.Exception.Message
+    $operationError = $_.Exception.Message
+    $recoveryToRemove = if ($pendingRecovery) { $pendingRecovery } else { $recoveryHolder.Manifest }
+    if ($recoveryToRemove) {
+        try {
+            # Serializa a limpeza com uma tarefa de rollback que possa ter
+            # vencido no mesmo instante em que a mutação falhou.
+            Invoke-WufwLocked { Remove-WufwTimedRecovery $recoveryToRemove }
+        }
+        catch { Add-WufwWarning "a operação falhou e o rollback automático não pôde ser desarmado com segurança: $($_.Exception.Message)" }
+    }
+    Write-WufwError $operationError
     Show-WufwWarnings
     $exitCode = if ($script:InputError) { 2 } else { 1 }
 }

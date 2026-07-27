@@ -30,14 +30,6 @@ function fmtDate(iso) {
   } catch { return iso; }
 }
 
-function ago(sec) {
-  if (sec == null) return '';
-  if (sec < 60) return sec + 's';
-  if (sec < 3600) return Math.floor(sec / 60) + 'm';
-  if (sec < 86400) return Math.floor(sec / 3600) + 'h';
-  return Math.floor(sec / 86400) + 'd';
-}
-
 function normalizeHistoryPayload(json) {
   if (!json) return { buckets: [], topSources: [], topPorts: [], alerts: [] };
   // API may wrap as {data:{...}} or return the object/array directly.
@@ -265,15 +257,24 @@ function catAxisLabel(chart, max) {
 function makeChart(el) {
   if (!el || !window.echarts) return null;
   const c = echarts.init(el, null, { renderer: 'canvas' });
-  c.setOption({ backgroundColor: 'transparent' });
-  const ro = new ResizeObserver(() => c.resize());
+  c.__wufwConfigured = false;
+  const setOption = c.setOption.bind(c);
+  c.setOption = (option, ...args) => {
+    setOption(option, ...args);
+    c.__wufwConfigured = Boolean(option && Array.isArray(option.series) && option.series.length);
+  };
+  const resize = () => {
+    if (!c.__wufwConfigured || el.clientWidth === 0 || el.clientHeight === 0) return;
+    try { c.resize(); } catch {}
+  };
+  const ro = new ResizeObserver(resize);
   ro.observe(el);
   // Um gráfico criado enquanto o contêiner está oculto nasce com 0px e
   // continua esmagado depois — o histograma de Logs virava um borrão de 20px
   // com os rótulos empilhados. IntersectionObserver remede assim que aparece.
   if (typeof IntersectionObserver === 'function') {
     const io = new IntersectionObserver((ents) => {
-      for (const e of ents) if (e.isIntersecting) { try { c.resize(); } catch {} }
+      for (const e of ents) if (e.isIntersecting) resize();
     });
     io.observe(el);
   }
@@ -284,7 +285,15 @@ function makeChart(el) {
 // dizia "nenhum evento na janela" e logo abaixo o gráfico exibia tráfego que
 // não existia mais. Em ferramenta de firewall isso é informação falsa.
 function clearChart(chart) {
-  if (chart && typeof chart.clear === 'function') { try { chart.clear(); } catch {} }
+  if (!chart || typeof chart.clear !== 'function') return;
+  try {
+    // ECharts 5.6 lança internamente ao limpar uma instância que ainda nunca
+    // recebeu série (caso comum ao abrir Histórico sem dados).
+    const option = typeof chart.getOption === 'function' ? chart.getOption() : null;
+    if (!option || !Array.isArray(option.series) || option.series.length === 0) return;
+    chart.clear();
+    chart.__wufwConfigured = false;
+  } catch {}
 }
 
 /* ---------------------------------------------------------------------------
@@ -298,7 +307,7 @@ document.addEventListener('alpine:init', () => {
     detailOpen: false,
     paused: false, dropsOnly: false, allowsOnly: false, showNoise: false,
     window: 60, filterInput: null, capHit: false,
-    sparkline: [], lost: 0, logAccessible: true
+    sparkline: [], lost: 0, logAccessible: true, historyPaused: false
   });
   Alpine.store('status', {
     active: false, defaults: {}, logging: '', drift: null,
@@ -419,6 +428,15 @@ function wsConnect() {
 
   wsSocket.onclose = () => {
     Alpine.store('ws').connected = false;
+    const advisor = Alpine.store('advisor');
+    if (advisor.loading) {
+      advisor.loading = false;
+      advisor.messages.push({
+        role: 'assistant',
+        text: 'A conexão com o dashboard caiu antes da resposta. Tente novamente.',
+        severity: 'error'
+      });
+    }
     clearInterval(wsPingInterval);
     wsScheduleReconnect();
   };
@@ -465,6 +483,7 @@ function wsDispatch(msg) {
         if (msg.data.source) Alpine.store('ws').source = msg.data.source;
         if (msg.data.sourceReason) Alpine.store('ws').sourceReason = msg.data.sourceReason;
         if (msg.data.window) t.window = msg.data.window;
+        if (typeof msg.data.historyPaused === 'boolean') t.historyPaused = msg.data.historyPaused;
       }
       break;
 
@@ -474,7 +493,8 @@ function wsDispatch(msg) {
         t.sparkline = msg.data.sparkline || [];
         t.lost = msg.data.lost || 0;
         t.beacons = msg.data.beacons || [];
-        if (msg.data.flowCount >= 50000) t.capHit = true;
+        t.capHit = !!msg.data.capHit;
+        t.historyPaused = !!msg.data.historyPaused;
       }
       break;
 
@@ -615,6 +635,12 @@ function wufwApp() {
     theme: localStorage.getItem('wufw-theme') || 'dark',
     showHelp: false,
     elevationDismissed: false,
+
+    get defaultsText() {
+      const d = Alpine.store('status').defaults;
+      if (!d || Object.keys(d).length === 0) return 'desconhecido';
+      return (d.incoming || '?') + ' in / ' + (d.outgoing || '?') + ' out';
+    },
 
     /* --- navegação por seções --------------------------------------------
        Antes os 8 painéis eram renderizados juntos numa grade: 3 a 4 telas de
@@ -1136,7 +1162,7 @@ function wufwTrafficPanel() {
       const filtered = t.filterInput || t.dropsOnly || t.allowsOnly ||
         gf.action || gf.port || gf.proto || gf.from || gf.to;
       if (filtered) return ['O filtro ativo pode estar restritivo demais.'];
-      if (t.paused) return ['Coleta pausada — retome para voltar a receber eventos.'];
+      if (t.paused) return ['Visualização pausada — a coleta e o histórico continuam em segundo plano.'];
       return ['O log pode ter alguns segundos de atraso.'];
     },
 
@@ -1433,22 +1459,6 @@ function wufwTrafficPanel() {
       });
     },
 
-  };
-}
-
-/* ---------------------------------------------------------------------------
-   STATUS PANEL
-   --------------------------------------------------------------------------- */
-function wufwStatusPanel() {
-  return {
-    get defaultsText() {
-      const d = Alpine.store('status').defaults;
-      if (!d || Object.keys(d).length === 0) return 'desconhecido';
-      return (d.incoming || '?') + ' in / ' + (d.outgoing || '?') + ' out';
-    },
-    formatRemaining(sec) {
-      return ago(sec);
-    }
   };
 }
 

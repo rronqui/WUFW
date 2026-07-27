@@ -529,6 +529,10 @@
         <div class="card">
           <div class="card-header">
             <h2>Histórico</h2>
+            <span class="badge badge-warning" x-show="$store.traffic.historyPaused" x-cloak
+                  title="O servidor não conseguiu gravar o histórico">
+              histórico pausado
+            </span>
             <div class="card-controls" role="group" aria-label="Faixa temporal">
               <button class="btn-small" :class="range === '24h' && 'btn-accent'" @click="setRange('24h')" :aria-pressed="range === '24h'">24h</button>
               <button class="btn-small" :class="range === '7d' && 'btn-accent'" @click="setRange('7d')" :aria-pressed="range === '7d'">7d</button>

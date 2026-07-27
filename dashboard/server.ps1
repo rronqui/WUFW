@@ -89,6 +89,7 @@ function New-WufwDashboardShared {
         Session       = @{ Started = (Get-Date); Total = 0; Allowed = 0; Dropped = 0; Lost = 0 }
         Clients       = $clientStore
         LogAccessible = $true
+        HistoryPaused = $false
         Elevated      = $false
         # Fonte de telemetria resolvida no arranque. O painel fixava 'file', e
         # o pfirewall.log não carrega o executável — por isso a aba Apps nascia
@@ -109,6 +110,67 @@ function New-WufwDashboardShared {
         Beacons        = @()
         _histDay      = $null
     })
+}
+
+function Set-WufwDashboardViewState {
+    <#
+    .SYNOPSIS
+        Valida e aplica preferências de visualização a um cliente ou ao estado padrão.
+    #>
+    param($Target, $InputObject)
+
+    $window = [int]$Target.Window
+    $paused = [bool]$Target.Paused
+    $dropsOnly = [bool]$Target.DropsOnly
+    $allowsOnly = [bool]$Target.AllowsOnly
+    $showNoise = [bool]$Target.ShowNoise
+    $mode = "$($Target.Mode)"
+    $filter = $Target.RuntimeFilter
+
+    if ($null -ne $InputObject.window) {
+        $parsedWindow = 0
+        if ($InputObject.window -is [string] -or
+            -not [int]::TryParse("$($InputObject.window)", [ref]$parsedWindow) -or
+            $parsedWindow -lt 5 -or $parsedWindow -gt 86400) {
+            throw [ArgumentException]::new('window precisa ser um inteiro entre 5 e 86400 segundos.')
+        }
+        $window = $parsedWindow
+    }
+    foreach ($field in @('paused', 'dropsOnly', 'allowsOnly', 'showNoise')) {
+        if ($null -eq $InputObject.$field) { continue }
+        if ($InputObject.$field -isnot [bool]) { throw [ArgumentException]::new("$field precisa ser booleano.") }
+        switch ($field) {
+            'paused'    { $paused = [bool]$InputObject.$field }
+            'dropsOnly' { $dropsOnly = [bool]$InputObject.$field }
+            'allowsOnly'{ $allowsOnly = [bool]$InputObject.$field }
+            'showNoise' { $showNoise = [bool]$InputObject.$field }
+        }
+    }
+    if ($dropsOnly -and $allowsOnly) { throw [ArgumentException]::new('dropsOnly e allowsOnly não podem ser ativados juntos.') }
+    if ($null -ne $InputObject.mode) {
+        $candidateMode = "$($InputObject.mode)".ToLowerInvariant()
+        if ($candidateMode -notin @('flows','sources','destinations','ports','protocols','apps')) {
+            throw [ArgumentException]::new("modo de visualização inválido: '$candidateMode'.")
+        }
+        $mode = $candidateMode
+    }
+    if ($InputObject.PSObject.Properties['filter']) {
+        if ($null -eq $InputObject.filter -or [string]::IsNullOrWhiteSpace("$($InputObject.filter)")) {
+            $filter = $null
+        }
+        else {
+            $filter = "$($InputObject.filter)"
+            if ($filter.Length -gt 2048) { throw [ArgumentException]::new('filtro de visualização excede 2048 caracteres.') }
+        }
+    }
+
+    $Target.Window = $window
+    $Target.Paused = $paused
+    $Target.DropsOnly = $dropsOnly
+    $Target.AllowsOnly = $allowsOnly
+    $Target.ShowNoise = $showNoise
+    $Target.Mode = $mode
+    $Target.RuntimeFilter = $filter
 }
 
 function ConvertTo-WufwDashboardRow {
@@ -222,7 +284,9 @@ function New-WufwWsTrafficMessage {
         [hashtable]$Summary,
         [int[]]$Sparkline = @(),
         [double]$EffectiveSeconds = 60,
-        $Beacons = @()
+        $Beacons = @(),
+        [bool]$CapHit = $false,
+        [bool]$HistoryPaused = $false
     )
 
     $total   = [int]$Summary.Total
@@ -269,6 +333,8 @@ function New-WufwWsTrafficMessage {
         otherApps  = [int]$Summary.OtherApps
         noPortCount = [int]$Summary.NoPortCount
         lastEventAge = $lastEventAge
+        capHit     = $CapHit
+        historyPaused = $HistoryPaused
         sparkline  = @($Sparkline)
         # Cadência regular de saída: calculada sobre o buffer da sessão, não
         # sobre a janela — um beacon de 60s precisa de minutos para revelar-se.
@@ -310,6 +376,14 @@ function Add-WufwWsClient {
             RecvBuffer = $recvBuf
             RecvTask  = $null
             RecvCarry = [Text.StringBuilder]::new()
+            LastSeen  = [DateTimeOffset]::UtcNow
+            Window        = [int]$Shared.Window
+            Paused        = $false
+            DropsOnly     = $false
+            AllowsOnly    = $false
+            ShowNoise     = [bool]$Shared.ShowNoise
+            RuntimeFilter = $null
+            Mode           = "$($Shared.Mode)"
         }
         # Receive assíncrono: o loop principal do servidor faz o poll.
         $client.RecvTask = $socket.ReceiveAsync(
@@ -333,6 +407,11 @@ function Receive-WufwWsClients {
     param($Shared, [string]$AiEndpoint = $null)
     foreach ($client in @($Shared.Clients.Values)) {
         if (-not $client.RecvTask) { continue }
+        if (([DateTimeOffset]::UtcNow - [DateTimeOffset]$client.LastSeen).TotalSeconds -gt 75) {
+            try { $client.Socket.Abort() } catch { }
+            [void]$Shared.Clients.Remove($client.Id)
+            continue
+        }
         if (-not $client.RecvTask.IsCompleted) { continue }
         try {
             if ($client.RecvTask.IsFaulted -or $client.RecvTask.IsCanceled) {
@@ -356,7 +435,11 @@ function Receive-WufwWsClients {
                 continue
             }
             if ($result.Count -gt 0) {
+                $client.LastSeen = [DateTimeOffset]::UtcNow
                 [void]$client.RecvCarry.Append([Text.Encoding]::UTF8.GetString($client.RecvBuffer, 0, $result.Count))
+                if ($client.RecvCarry.Length -gt 65536) {
+                    throw 'mensagem WebSocket excede o limite de 64 KiB.'
+                }
             }
             if ($result.EndOfMessage) {
                 $raw = $client.RecvCarry.ToString()
@@ -384,7 +467,8 @@ function Receive-WufwWsClients {
 # O loop do servidor é único: um send bloqueante contra um cliente que parou de
 # drenar o socket (aba congelada, TCP window cheia) travaria HTTP, WS e coletor
 # para sempre. Todo envio tem prazo; ao estourar, o socket é abortado.
-$script:WufwWsSendTimeoutMs = 5000
+$script:WufwWsSendTimeoutMs = 250
+$script:WufwWsMaxClients = 8
 
 function Send-WufwWsMessage {
     <#
@@ -470,14 +554,9 @@ function Invoke-WufwWsHandleMessage {
                 Send-WufwWsMessage $Client ([ordered]@{ type = 'subscribed'; ts = ([DateTimeOffset]::UtcNow.ToString('o')); panels = @($msg.panels) } | ConvertTo-Json -Compress)
             }
             'view' {
-                if ($msg.window -ne $null) { $Shared.Window = [int]$msg.window }
-                if ($msg.paused -ne $null) { $Shared.Paused = [bool]$msg.paused }
-                if ($msg.dropsOnly -ne $null) { $Shared.DropsOnly = [bool]$msg.dropsOnly }
-                if ($msg.allowsOnly -ne $null) { $Shared.AllowsOnly = [bool]$msg.allowsOnly }
-                if ($msg.showNoise -ne $null) { $Shared.ShowNoise = [bool]$msg.showNoise }
-                if ($msg.mode -ne $null) { $Shared.Mode = "$($msg.mode)" }
-                if ($msg.filter -ne $null) { $Shared.RuntimeFilter = "$($msg.filter)" }
-                else { $Shared.RuntimeFilter = $null }
+                # Preferências pertencem à conexão. Compartilhá-las fazia uma
+                # segunda aba pausar/filtrar silenciosamente a primeira.
+                Set-WufwDashboardViewState -Target $Client -InputObject $msg
             }
             'detail' {
                 $detail = [ordered]@{
@@ -583,14 +662,22 @@ function Invoke-WufwWsHandleMessage {
             'advisor-request' {
                 $responseText = 'Consultor nao disponivel no momento.'
                 $commands = @()
+                $tables = @()
                 $severity = 'info'
+                $advisorSource = 'expert'
                 try {
+                    $advisorMessage = "$($msg.message)"
+                    if ([string]::IsNullOrWhiteSpace($advisorMessage) -or $advisorMessage.Length -gt 4096) {
+                        throw [ArgumentException]::new('a pergunta precisa ter entre 1 e 4096 caracteres.')
+                    }
                     if (Get-Command -Name 'Invoke-WufwAdvisor' -ErrorAction SilentlyContinue) {
-                        $result = Invoke-WufwAdvisor -Message "$($msg.message)" -AiEndpoint $AiEndpoint
+                        $result = Invoke-WufwAdvisor -Message $advisorMessage -AiEndpoint $AiEndpoint
                         if ($result) {
                             $responseText = "$($result.text)"
                             $commands = @($result.commands)
+                            $tables = @($result.tables)
                             $severity = "$($result.severity)"
+                            $advisorSource = "$($result.source)"
                         }
                     }
                 } catch {
@@ -603,7 +690,9 @@ function Invoke-WufwWsHandleMessage {
                     data = [ordered]@{
                         text     = $responseText
                         commands = $commands
+                        tables   = $tables
                         severity = $severity
+                        source   = $advisorSource
                     }
                 }
                 Send-WufwWsMessage $Client ($advMsg | ConvertTo-Json -Depth 6 -Compress)
@@ -618,6 +707,23 @@ function Invoke-WufwWsHandleMessage {
 # ---------------------------------------------------------------------------
 # HTTP ROUTING
 # ---------------------------------------------------------------------------
+
+function Test-WufwDashboardRequestOrigin {
+    param($Request)
+    $origin = $null
+    try { $origin = "$($Request.Headers['Origin'])" } catch { $origin = $null }
+    # Clientes não-browser não enviam Origin. Browsers enviam; nesse caso a
+    # origem precisa ser exatamente a interface local que hospeda o painel.
+    if ([string]::IsNullOrWhiteSpace($origin)) { return $true }
+    try {
+        $uri = [uri]$origin
+        $hostOk = $uri.Host -in @('localhost', '127.0.0.1', '[::1]', '::1')
+        $portOk = ($uri.Port -eq $Request.LocalEndPoint.Port) -or
+            ($uri.IsDefaultPort -and $Request.LocalEndPoint.Port -in @(80, 443))
+        return ($hostOk -and $portOk -and $uri.Scheme -in @('http', 'https'))
+    }
+    catch { return $false }
+}
 
 function Invoke-WufwDashboardRoute {
     <#
@@ -649,27 +755,23 @@ function Invoke-WufwDashboardRoute {
     try {
         # --- WebSocket upgrade (não bloqueia o loop HTTP) ---
         if ($path -eq '/ws' -and $request.IsWebSocketRequest) {
-            # CSWSH: browsers sempre enviam Origin. Aceitar só localhost/127.0.0.1 na porta do listener.
-            # Origin ausente = cliente não-browser (ClientWebSocket/tools) — permitido.
-            $origin = $null
-            try { $origin = "$($request.Headers['Origin'])" } catch { $origin = $null }
-            if (-not [string]::IsNullOrWhiteSpace($origin)) {
-                $allowed = $false
-                try {
-                    $ou = [uri]$origin
-                    $hostOk = $ou.Host -in @('localhost', '127.0.0.1', '[::1]', '::1')
-                    $portOk = ($ou.Port -eq $request.LocalEndPoint.Port) -or ($ou.IsDefaultPort -and $request.LocalEndPoint.Port -in @(80, 443))
-                    $schemeOk = $ou.Scheme -in @('http', 'https')
-                    $allowed = $hostOk -and $portOk -and $schemeOk
-                } catch { $allowed = $false }
-                if (-not $allowed) {
-                    Write-WufwConsole "  WS recusado: Origin não permitida ($origin)" 'Yellow'
-                    $response.StatusCode = 403
-                    $body = [Text.Encoding]::UTF8.GetBytes('{"error":"origin nao permitida"}')
-                    $response.ContentLength64 = $body.Length
-                    $response.OutputStream.Write($body, 0, $body.Length)
-                    return
-                }
+            # CSWSH: outra página aberta no browser não pode anexar-se ao
+            # socket local e ler estado/telemetria.
+            if (-not (Test-WufwDashboardRequestOrigin $request)) {
+                Write-WufwConsole "  WS recusado: Origin não permitida ($($request.Headers['Origin']))" 'Yellow'
+                $response.StatusCode = 403
+                $body = [Text.Encoding]::UTF8.GetBytes('{"error":"origin nao permitida"}')
+                $response.ContentLength64 = $body.Length
+                $response.OutputStream.Write($body, 0, $body.Length)
+                return
+            }
+
+            if ($Shared.Clients.Count -ge $script:WufwWsMaxClients) {
+                $response.StatusCode = 503
+                $body = [Text.Encoding]::UTF8.GetBytes('{"error":"limite de clientes WebSocket atingido"}')
+                $response.ContentLength64 = $body.Length
+                $response.OutputStream.Write($body, 0, $body.Length)
+                return
             }
 
             $client = Add-WufwWsClient -Context $Context -Shared $Shared
@@ -684,6 +786,7 @@ function Invoke-WufwDashboardRoute {
                         # A aba Apps depende disto: só o ETW traz o executável.
                         source       = "$($Shared.Source)"
                         sourceReason = "$($Shared.SourceReason)"
+                        historyPaused = [bool]$Shared.HistoryPaused
                     }
                 }
                 Send-WufwWsMessage $client ($hello | ConvertTo-Json -Compress)
@@ -785,6 +888,13 @@ function Invoke-WufwDashboardRoute {
         # --- REST API ---
         if ($path.StartsWith('/api/')) {
             $response.ContentType = 'application/json; charset=utf-8'
+            if ($method -notin @('GET', 'HEAD') -and -not (Test-WufwDashboardRequestOrigin $request)) {
+                $response.StatusCode = 403
+                $body = [Text.Encoding]::UTF8.GetBytes('{"error":"origin nao permitida"}')
+                $response.ContentLength64 = $body.Length
+                $response.OutputStream.Write($body, 0, $body.Length)
+                return
+            }
 
             if ($path -eq '/api/status') {
                 if ($method -ne 'GET') { $response.StatusCode = 405; return }
@@ -1105,16 +1215,23 @@ function Invoke-WufwDashboardRoute {
                 $bodyRaw = Read-WufwRequestBody $request
                 $bodyObj = $bodyRaw | ConvertFrom-Json
                 $userMsg = "$($bodyObj.message)"
+                if ([string]::IsNullOrWhiteSpace($userMsg) -or $userMsg.Length -gt 4096) {
+                    throw [ArgumentException]::new('a pergunta precisa ter entre 1 e 4096 caracteres.')
+                }
                 $responseText = 'Consultor nao disponivel.'
                 $commands = @()
+                $tables = @()
                 $severity = 'info'
+                $advisorSource = 'expert'
                 try {
                     if (Get-Command -Name 'Invoke-WufwAdvisor' -ErrorAction SilentlyContinue) {
                         $result = Invoke-WufwAdvisor -Message $userMsg -AiEndpoint $AiEndpoint
                         if ($result) {
                             $responseText = "$($result.text)"
                             $commands = @($result.commands)
+                            $tables = @($result.tables)
                             $severity = "$($result.severity)"
+                            $advisorSource = "$($result.source)"
                         }
                     }
                 } catch {
@@ -1124,7 +1241,9 @@ function Invoke-WufwDashboardRoute {
                 $advResult = [ordered]@{
                     text     = $responseText
                     commands = $commands
+                    tables   = $tables
                     severity = $severity
+                    source   = $advisorSource
                 }
                 Send-WufwJsonResponse $response ($advResult | ConvertTo-Json -Depth 6 -Compress)
             }
@@ -1142,13 +1261,7 @@ function Invoke-WufwDashboardRoute {
                 if ($method -ne 'POST') { $response.StatusCode = 405; return }
                 $bodyRaw = Read-WufwRequestBody $request
                 $bodyObj = $bodyRaw | ConvertFrom-Json
-                if ($bodyObj.window -ne $null) { $Shared.Window = [int]$bodyObj.window }
-                if ($bodyObj.paused -ne $null) { $Shared.Paused = [bool]$bodyObj.paused }
-                if ($bodyObj.dropsOnly -ne $null) { $Shared.DropsOnly = [bool]$bodyObj.dropsOnly }
-                if ($bodyObj.allowsOnly -ne $null) { $Shared.AllowsOnly = [bool]$bodyObj.allowsOnly }
-                if ($bodyObj.showNoise -ne $null) { $Shared.ShowNoise = [bool]$bodyObj.showNoise }
-                if ($bodyObj.mode -ne $null) { $Shared.Mode = "$($bodyObj.mode)" }
-                if ($bodyObj.filter -ne $null) { $Shared.RuntimeFilter = "$($bodyObj.filter)" }
+                Set-WufwDashboardViewState -Target $Shared -InputObject $bodyObj
                 $ok = [ordered]@{ ok = $true; window = $Shared.Window; paused = $Shared.Paused; mode = $Shared.Mode }
                 Send-WufwJsonResponse $response ($ok | ConvertTo-Json -Compress)
             }
@@ -1166,6 +1279,23 @@ function Invoke-WufwDashboardRoute {
         $body = [Text.Encoding]::UTF8.GetBytes('Nao encontrado.')
         $response.ContentLength64 = $body.Length
         $response.OutputStream.Write($body, 0, $body.Length)
+    }
+    catch [System.IO.InvalidDataException] {
+        try {
+            $response.StatusCode = 413
+            $errBody = [Text.Encoding]::UTF8.GetBytes('{"error":"payload excede o limite de 1 MiB"}')
+            $response.ContentLength64 = $errBody.Length
+            $response.OutputStream.Write($errBody, 0, $errBody.Length)
+        } catch { }
+    }
+    catch [System.ArgumentException] {
+        try {
+            $response.StatusCode = 400
+            $errJson = @{error="$($_.Exception.Message)"} | ConvertTo-Json -Compress
+            $errBody = [Text.Encoding]::UTF8.GetBytes($errJson)
+            $response.ContentLength64 = $errBody.Length
+            $response.OutputStream.Write($errBody, 0, $errBody.Length)
+        } catch { }
     }
     catch {
         try {
@@ -1300,19 +1430,72 @@ function Read-WufwRequestBody {
     .SYNOPSIS
         Le o corpo de um request HTTP como string UTF-8.
     #>
-    param($Request)
+    param($Request, [int]$MaxBytes = 1048576)
     if (-not $Request.HasEntityBody) { return '' }
-    $reader = $null
-    try {
-        $reader = [IO.StreamReader]::new($Request.InputStream, $Request.ContentEncoding)
-        return $reader.ReadToEnd()
+    if ($Request.ContentLength64 -gt $MaxBytes) {
+        throw [IO.InvalidDataException]::new('payload excede o limite permitido.')
     }
-    finally { if ($reader) { $reader.Dispose() } }
+    $memory = [IO.MemoryStream]::new()
+    try {
+        $buffer = [byte[]]::new(8192)
+        while (($read = $Request.InputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            if ($memory.Length + $read -gt $MaxBytes) {
+                throw [IO.InvalidDataException]::new('payload excede o limite permitido.')
+            }
+            $memory.Write($buffer, 0, $read)
+        }
+        $encoding = if ($Request.ContentEncoding) { $Request.ContentEncoding } else { [Text.Encoding]::UTF8 }
+        return $encoding.GetString($memory.ToArray())
+    }
+    finally { $memory.Dispose() }
 }
 
 # ---------------------------------------------------------------------------
 # COLLECTOR — periodic traffic polling for WS broadcast
 # ---------------------------------------------------------------------------
+
+function Get-WufwDashboardVisibleEntries {
+    param($Entries, $View, [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
+
+    $windowSeconds = [Math]::Max(5, [Math]::Min(86400, [int]$View.Window))
+    $cutoff = $Now.AddSeconds(-$windowSeconds)
+    $visible = @(@($Entries) | Where-Object { $_.Time -and ([DateTimeOffset]$_.Time) -ge $cutoff })
+    if ($View.DropsOnly) { $visible = @($visible | Where-Object { $_.Action -ne 'ALLOW' }) }
+    elseif ($View.AllowsOnly) { $visible = @($visible | Where-Object { $_.Action -ne 'DROP' }) }
+
+    if ($View.RuntimeFilter -and (Get-Command -Name 'ConvertFrom-WufwLogFilterArgs' -ErrorAction SilentlyContinue)) {
+        try {
+            $rawTokens = @("$($View.RuntimeFilter)" -split '\s+' | Where-Object { $_ })
+            $tokens = New-Object System.Collections.ArrayList
+            $i = 0
+            while ($i -lt $rawTokens.Count) {
+                $t = "$($rawTokens[$i])".ToLowerInvariant()
+                switch ($t) {
+                    'drops'  { [void]$tokens.Add('--drops') }
+                    'allows' { [void]$tokens.Add('--allows') }
+                    'in'     { [void]$tokens.Add('in') }
+                    'out'    { [void]$tokens.Add('out') }
+                    { $_ -in @('port','not-port','proto','from','to','app') } {
+                        if ($i + 1 -ge $rawTokens.Count) { throw "'$t' exige um valor." }
+                        [void]$tokens.Add("--$t")
+                        [void]$tokens.Add($rawTokens[++$i])
+                    }
+                    default { [void]$tokens.Add($rawTokens[$i]) }
+                }
+                $i++
+            }
+            if ($tokens.Count -gt 0) {
+                $runtime = ConvertFrom-WufwLogFilterArgs @($tokens.ToArray())
+                $visible = @($visible | Where-Object { Test-WufwLogFilter $_ $runtime })
+            }
+        }
+        catch {
+            # O estado enviado pelo frontend já é validado em tamanho e tipo.
+            # Um filtro semanticamente inválido não altera a captura.
+        }
+    }
+    return @($visible)
+}
 
 function Invoke-WufwDashboardTick {
     <#
@@ -1323,10 +1506,14 @@ function Invoke-WufwDashboardTick {
     #>
     param($Shared)
 
-    if ($Shared.Paused) { return }
-
     $now = [DateTimeOffset]::UtcNow
-    $windowSeconds = [Math]::Max(5, [int]$Shared.Window)
+    # O buffer atende todas as abas. Retém a maior janela solicitada; pausar
+    # uma visualização nunca interrompe coleta, histórico ou alertas.
+    $requestedWindows = @([int]$Shared.Window)
+    foreach ($client in @($Shared.Clients.Values)) {
+        if ($client.Window) { $requestedWindows += [int]$client.Window }
+    }
+    $windowSeconds = [Math]::Max(5, [Math]::Min(86400, [int](($requestedWindows | Measure-Object -Maximum).Maximum)))
     $bufferCap = if ($Shared.BufferCap) { [int]$Shared.BufferCap } else { 50000 }
 
     # Estado WUFW
@@ -1417,75 +1604,25 @@ function Invoke-WufwDashboardTick {
         $buffer = $kept
     }
 
-    # Visão filtrada (runtime) — a captura permanece intacta
-    $visible = @($buffer)
-    if ($Shared.DropsOnly) { $visible = @($visible | Where-Object { $_.Action -ne 'ALLOW' }) }
-    elseif ($Shared.AllowsOnly) { $visible = @($visible | Where-Object { $_.Action -ne 'DROP' }) }
-    if ($Shared.RuntimeFilter -and (Get-Command -Name 'ConvertFrom-WufwLogFilterArgs' -ErrorAction SilentlyContinue)) {
-        try {
-            $rawTokens = @("$($Shared.RuntimeFilter)" -split '\s+' | Where-Object { $_ })
-            # Frontend envia sintaxe do monitor TUI (sem hífens): "drops port 445 proto tcp"
-            $tokens = New-Object System.Collections.ArrayList
-            $i = 0
-            while ($i -lt $rawTokens.Count) {
-                $t = "$($rawTokens[$i])".ToLowerInvariant()
-                switch ($t) {
-                    'drops'     { [void]$tokens.Add('--drops') }
-                    'allows'    { [void]$tokens.Add('--allows') }
-                    'in'        { [void]$tokens.Add('in') }
-                    'out'       { [void]$tokens.Add('out') }
-                    'port'      {
-                        if ($i + 1 -lt $rawTokens.Count) {
-                            [void]$tokens.Add('--port'); [void]$tokens.Add($rawTokens[++$i])
-                        }
-                    }
-                    'not-port'  {
-                        if ($i + 1 -lt $rawTokens.Count) {
-                            [void]$tokens.Add('--not-port'); [void]$tokens.Add($rawTokens[++$i])
-                        }
-                    }
-                    'proto'     {
-                        if ($i + 1 -lt $rawTokens.Count) {
-                            [void]$tokens.Add('--proto'); [void]$tokens.Add($rawTokens[++$i])
-                        }
-                    }
-                    'from'      {
-                        if ($i + 1 -lt $rawTokens.Count) {
-                            [void]$tokens.Add('--from'); [void]$tokens.Add($rawTokens[++$i])
-                        }
-                    }
-                    'to'        {
-                        if ($i + 1 -lt $rawTokens.Count) {
-                            [void]$tokens.Add('--to'); [void]$tokens.Add($rawTokens[++$i])
-                        }
-                    }
-                    'app'       {
-                        if ($i + 1 -lt $rawTokens.Count) {
-                            [void]$tokens.Add('--app'); [void]$tokens.Add($rawTokens[++$i])
-                        }
-                    }
-                    default {
-                        # Já no formato CLI (--drops / --port ...) ou token desconhecido
-                        if ($t.StartsWith('--') -or $t -in @('in','out')) { [void]$tokens.Add($rawTokens[$i]) }
-                        else { [void]$tokens.Add($rawTokens[$i]) }
-                    }
-                }
-                $i++
-            }
-            if ($tokens.Count -gt 0) {
-                $rt = ConvertFrom-WufwLogFilterArgs @($tokens.ToArray())
-                $visible = @($visible | Where-Object { Test-WufwLogFilter $_ $rt })
-            }
-        } catch { }
-    }
-
+    # Summary padrão preservado para diagnóstico/REST. Cada WebSocket recebe
+    # abaixo uma visão própria, sem interferência entre abas.
+    $visible = @(Get-WufwDashboardVisibleEntries -Entries @($buffer) -View $Shared -Now $now)
     $summary = Get-WufwLogSummary -Entries $visible -Top 20 -IncludeNoise:([bool]$Shared.ShowNoise)
     $Shared.Summary = $summary
 
-    # Alertas da janela + novas origens externas
-    $alerts = @(Get-WufwMonitorAlerts -Entries $visible)
+    # Alertas são segurança, não preferência visual: filtros e pausa de uma aba
+    # nunca podem ocultá-los nem removê-los do histórico.
+    # A janela de detecção é fixa e recente. Usar a maior janela visual
+    # solicitada por qualquer aba repetiria durante horas alertas de tráfego
+    # antigo e permitiria que preferências de UI alterassem a semântica de
+    # segurança.
+    $securityCutoff = $now.AddSeconds(-60)
+    $securityEntries = @($buffer | Where-Object {
+        $_.Time -and ([DateTimeOffset]$_.Time) -ge $securityCutoff
+    })
+    $alerts = @(Get-WufwMonitorAlerts -Entries $securityEntries)
     if (-not $Shared.KnownSources) { $Shared.KnownSources = @{} }
-    foreach ($src in @(Get-WufwNewExternalSources -Entries $visible -Known $Shared.KnownSources)) {
+    foreach ($src in @(Get-WufwNewExternalSources -Entries $securityEntries -Known $Shared.KnownSources)) {
         $alerts += @{ Type = 'newsource'; Source = $src; Text = "novo endereço externo na janela: $src" }
     }
     $Shared.Alerts = $alerts
@@ -1541,12 +1678,13 @@ function Invoke-WufwDashboardTick {
         if ($histAccum.Count -ge $bufferCap) { break }
         [void]$histAccum.Add($e)
     }
-    if ($null -eq $Shared['_histLastFlush']) { $Shared['_histLastFlush'] = $now }
+    if ($null -eq $Shared['_histLastFlush']) { $Shared['_histLastFlush'] = $now.AddSeconds(-60) }
     if (($now - [DateTimeOffset]$Shared['_histLastFlush']).TotalSeconds -ge 60) {
         try {
             if (Get-Command -Name 'Add-WufwHistoryTick' -ErrorAction SilentlyContinue) {
                 $deltaSummary = Get-WufwLogSummary -Entries @($histAccum) -Top 10 -IncludeNoise:$true
                 Add-WufwHistoryTick -Summary $deltaSummary -Alerts $alerts -Now $now
+                $Shared.HistoryPaused = -not [bool]$script:WufwHistoryLastWriteOk
             }
             # Rotação também em execução longa; sem isto só o start do processo
             # apagava arquivos vencidos.
@@ -1557,7 +1695,7 @@ function Invoke-WufwDashboardTick {
                     Remove-WufwHistoryOld -KeepDays 30
                 }
             }
-        } catch { }
+        } catch { $Shared.HistoryPaused = $true }
         $histAccum.Clear()
         $Shared['_histLastFlush'] = $now
     }
@@ -1597,9 +1735,16 @@ function Invoke-WufwDashboardTick {
         } catch { $Shared.Beacons = @() }
     }
 
-    $msg = New-WufwWsTrafficMessage -Summary $summary -Sparkline @($sparkBuffer.ToArray()) `
-        -EffectiveSeconds $windowSeconds -Beacons @($Shared.Beacons)
-    Send-WufwWsBroadcast -Shared $Shared -Message $msg
+    foreach ($client in @($Shared.Clients.Clone().Values)) {
+        if ($client.Socket.State -ne [System.Net.WebSockets.WebSocketState]::Open -or $client.Paused) { continue }
+        $clientVisible = @(Get-WufwDashboardVisibleEntries -Entries @($buffer) -View $client -Now $now)
+        $clientSummary = Get-WufwLogSummary -Entries $clientVisible -Top 20 -IncludeNoise:([bool]$client.ShowNoise)
+        $clientWindow = [Math]::Max(5, [Math]::Min(86400, [int]$client.Window))
+        $msg = New-WufwWsTrafficMessage -Summary $clientSummary -Sparkline @($sparkBuffer.ToArray()) `
+            -EffectiveSeconds $clientWindow -Beacons @($Shared.Beacons) -CapHit ($buffer.Count -ge $bufferCap) `
+            -HistoryPaused ([bool]$Shared.HistoryPaused)
+        Send-WufwWsMessage -Client $client -Message $msg
+    }
 
     # Broadcast state
     if ($state) {
