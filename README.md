@@ -146,12 +146,48 @@ administrador possui console local, snapshot ou outro caminho de recuperação.
   ser reconciliados com `reload`.
 - Drift compara nomes, quantidade, ação, direção, estado, perfil, protocolo,
   portas, endereços, interface, programa e serviço contra o `ActiveStore` efetivo.
+- Dashboard, Consultor e MCP consomem a mesma camada de contexto somente leitura
+  para estado, regras, auditoria, diagnóstico, exposição, tráfego, logs,
+  histórico, postura, alertas e cobertura de telemetria.
 
 O Windows faz `Block` explícito vencer `Allow` e não aceita ordem numérica. Para
 emular “primeira regra que casar”, um bloqueio posterior tem subtraído o escopo
 de permissões anteriores. Se o complemento não existir no modelo do Defender
 (interface, palavra-chave ou “qualquer protocolo exceto X”), o bloqueio original
 é mantido e um aviso é mostrado.
+
+## Dashboard, Consultor e MCP
+
+```powershell
+wufw --dashboard
+wufw advisor set --endpoint URL --key CHAVE --model MODELO
+wufw mcp
+wufw mcp --privacy summary
+wufw mcp --privacy full-local
+```
+
+O Dashboard é local e somente leitura. O Consultor usa ferramentas estruturadas
+para buscar apenas o contexto necessário à pergunta; não recebe um despejo de
+todo o log. Cada resposta informa quais categorias foram consultadas e os
+resultados carregam horário, geração do estado, fonte de telemetria e pontos
+cegos.
+
+O servidor MCP usa JSON-RPC por `stdio`: não abre uma porta e não oferece
+ferramentas de mutação. Recursos e ferramentas cobrem as mesmas categorias do
+Dashboard, com paginação para regras, logs e histórico.
+
+Privacidade:
+
+- `summary`: contagens e agregações;
+- `redacted` (padrão): pseudonimiza IPs, hosts e caminhos, preservando correlação;
+- `full-local`: dados integrais, somente para cliente e LLM locais confiáveis.
+
+Uma LLM externa recebe no máximo contexto `redacted`. Identificadores que o
+próprio usuário já incluiu na pergunta podem permanecer visíveis naquela
+consulta; os demais continuam redigidos. Cada chamada ao provedor tem timeout
+de 30 segundos e a pergunta inteira possui orçamento de 50 segundos, incluindo
+uma rodada de ferramentas e a resposta final. Endpoints públicos precisam usar
+HTTPS; HTTP é aceito apenas em loopback ou em endereços privados locais.
 
 ## Comandos de regras
 

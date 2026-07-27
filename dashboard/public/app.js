@@ -177,11 +177,103 @@ function trapFocus(container) {
 
 function mdInline(text) {
   if (!text) return '';
-  let s = esc(text);
-  s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-  s = s.replace(/\n/g, '<br>');
-  return s;
+  const inline = value => {
+    let s = esc(value);
+    s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    return s;
+  };
+  const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '')
+    .split('|').map(c => c.trim());
+  const tableDivider = line =>
+    /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line || '');
+
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  const html = [];
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i];
+    const fence = line.match(/^\s*```[\w.+-]*\s*$/);
+    if (fence) {
+      const code = [];
+      i++;
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) code.push(lines[i++]);
+      if (i < lines.length) i++;
+      html.push('<pre><code>' + esc(code.join('\n')) + '</code></pre>');
+      continue;
+    }
+    if (!line.trim()) { i++; continue; }
+    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      html.push('<hr>');
+      i++;
+      continue;
+    }
+
+    if (i + 1 < lines.length && line.includes('|') && tableDivider(lines[i + 1])) {
+      const header = cells(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+        rows.push(cells(lines[i++]));
+      }
+      html.push(
+        '<div class="chat-tables"><table class="data-table data-table-compact"><thead><tr>' +
+        header.map(c => '<th>' + inline(c) + '</th>').join('') +
+        '</tr></thead><tbody>' +
+        rows.map(row => '<tr>' + header.map((_, n) => '<td>' + inline(row[n] || '') + '</td>').join('') + '</tr>').join('') +
+        '</tbody></table></div>'
+      );
+      continue;
+    }
+
+    const heading = line.match(/^\s*(#{1,4})\s+(.+)$/);
+    if (heading) {
+      const level = Math.min(4, heading[1].length + 2);
+      html.push('<h' + level + '>' + inline(heading[2]) + '</h' + level + '>');
+      i++;
+      continue;
+    }
+    const quote = line.match(/^\s*>\s?(.*)$/);
+    if (quote) {
+      html.push('<blockquote>' + inline(quote[1]) + '</blockquote>');
+      i++;
+      continue;
+    }
+    const bullet = line.match(/^\s*[-*]\s+(.+)$/);
+    if (bullet) {
+      const items = [];
+      while (i < lines.length) {
+        const item = lines[i].match(/^\s*[-*]\s+(.+)$/);
+        if (!item) break;
+        items.push('<li>' + inline(item[1]) + '</li>');
+        i++;
+      }
+      html.push('<ul>' + items.join('') + '</ul>');
+      continue;
+    }
+    const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+    if (ordered) {
+      const items = [];
+      while (i < lines.length) {
+        const item = lines[i].match(/^\s*\d+[.)]\s+(.+)$/);
+        if (!item) break;
+        items.push('<li>' + inline(item[1]) + '</li>');
+        i++;
+      }
+      html.push('<ol>' + items.join('') + '</ol>');
+      continue;
+    }
+
+    const paragraph = [line.trim()];
+    i++;
+    while (i < lines.length && lines[i].trim() &&
+      !/^\s*(?:```|#{1,4}\s|>\s?|[-*]\s+|\d+[.)]\s+|(?:-{3,}|\*{3,}|_{3,})\s*$)/.test(lines[i]) &&
+      !(i + 1 < lines.length && lines[i].includes('|') && tableDivider(lines[i + 1]))) {
+      paragraph.push(lines[i].trim());
+      i++;
+    }
+    html.push('<p>' + inline(paragraph.join(' ')) + '</p>');
+  }
+  return html.join('');
 }
 
 /* ---------------------------------------------------------------------------
@@ -606,7 +698,9 @@ function wsDispatch(msg) {
           tables: advisorTables(msg.data.tables),
           severity: msg.data.severity || 'info',
           source: msg.data.source || 'expert',
-          fallbackReason: msg.data.fallbackReason || null
+          fallbackReason: msg.data.fallbackReason || null,
+          contextTools: Array.isArray(msg.data.contextTools) ? msg.data.contextTools : [],
+          contextPrivacy: msg.data.contextPrivacy || null
         });
       }
       break;
@@ -1072,7 +1166,7 @@ function wufwApp() {
         }).then(r => r.json()).then(json => {
           a.loading = false;
           const dd = json.data || json;
-          a.messages.push({ role: 'assistant', text: dd.text || '', commands: advisorCommands(dd.commands), tables: advisorTables(dd.tables), severity: dd.severity || 'info', source: dd.source || 'expert', fallbackReason: dd.fallbackReason || null });
+          a.messages.push({ role: 'assistant', text: dd.text || '', commands: advisorCommands(dd.commands), tables: advisorTables(dd.tables), severity: dd.severity || 'info', source: dd.source || 'expert', fallbackReason: dd.fallbackReason || null, contextTools: Array.isArray(dd.contextTools) ? dd.contextTools : [], contextPrivacy: dd.contextPrivacy || null });
         }).catch(() => { a.loading = false; });
       }
       Alpine.store('traffic').detailOpen = false;
@@ -1614,7 +1708,9 @@ function wufwAdvisorPanel() {
               tables: advisorTables(d.tables),
               severity: d.severity || 'info',
               source: d.source || 'expert',
-              fallbackReason: d.fallbackReason || null
+              fallbackReason: d.fallbackReason || null,
+              contextTools: Array.isArray(d.contextTools) ? d.contextTools : [],
+              contextPrivacy: d.contextPrivacy || null
             });
           }
         } catch (e) {

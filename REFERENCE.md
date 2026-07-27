@@ -100,12 +100,50 @@ Para a agregação do painel em leitura finita e automatizável, use
 | `log follow`, `monitor` | Fluxos contínuos | Leitura; ETW pode exigir elevação |
 | `etw status\|enable\|disable` | Gerencia auditoria WFP | Status leitura; enable/disable mutam |
 | `limit-watcher status\|install\|remove` | Administra watcher | Status leitura; demais mutam |
+| `advisor set\|show\|clear` | Configura/consulta/remove o provedor LLM do Consultor | Configuração local; não altera o firewall |
+| `mcp [--privacy summary\|redacted\|full-local]` | Expõe contexto somente leitura via JSON-RPC `stdio` | Leitura; não abre porta |
 | `self-test` | Testa lógica pura | Não muta; não aceita JSON |
 | `version` | Mostra versão | Leitura |
 | `help [TÓPICO]` | Ajuda contextual | Leitura |
 
 `help allow`, `help show`, `help snapshot`, `help uninstall` e outros comandos
 são redirecionados ao tópico pertinente. `help all` é deliberadamente longo.
+
+## Dashboard, Consultor e MCP
+
+O Dashboard, o Consultor e o servidor MCP compartilham a camada de contexto
+somente leitura. Ela disponibiliza estado, regras, auditoria, diagnóstico,
+exposição, tráfego, logs, histórico, mudanças de postura, alertas e a cobertura
+da telemetria. As respostas incluem horário, geração do estado, origem dos
+eventos, limitações conhecidas, indicação de truncamento e cursor de paginação.
+
+```powershell
+wufw advisor set --endpoint URL --key CHAVE --model MODELO
+wufw advisor show
+wufw mcp
+wufw mcp --privacy summary
+wufw mcp --privacy full-local
+```
+
+O MCP usa JSON-RPC por `stdio`, não abre uma porta de rede e não oferece
+operações de mutação. O nível de privacidade escolhido na inicialização é um
+teto: uma chamada de ferramenta não pode ampliá-lo.
+
+- `summary`: somente contagens e agregações;
+- `redacted` (padrão): pseudônimos estáveis para IPs/hosts e redução de caminhos;
+- `full-local`: valores integrais para um cliente e uma LLM locais confiáveis.
+
+Provedores externos recebem no máximo `redacted`. Valores que o próprio usuário
+escreveu na pergunta podem ser revelados seletivamente para permitir diagnóstico
+preciso, sem liberar os demais identificadores.
+
+O Consultor permite no máximo uma rodada de ferramentas, com até seis chamadas.
+Cada chamada HTTP ao provedor tem timeout de 30 segundos; a pergunta completa
+tem orçamento de 50 segundos. Assim, o uso de ferramentas não transforma dois
+timeouts em uma espera acumulada sem limite. Provedores sem suporte ao formato
+OpenAI de ferramentas recebem um contexto determinístico equivalente antes da
+resposta. Endpoints públicos precisam usar HTTPS; HTTP é aceito apenas em
+loopback ou em endereços privados locais.
 
 ## Regras
 
@@ -793,8 +831,8 @@ wufw etw status
 
 | Camada | Cobertura |
 |---|---|
-| `self-test` | 111 testes puros: parser, endereços, precedência, logs, ETW, IDs, schema v4, expiração/lifecycle, auditoria, aprendizagem, filtros ricos, classificação de tráfego, agregações do monitor, detecções e renderização |
-| `test.ps1` | 61 testes de parser, ajuda/UX, documentação, timestamps, `log summary`/filtros e cenários CLI/dry-run/JSON isolados |
+| `self-test` | Testes puros de parser, endereços, precedência, logs, ETW, IDs, schema v4, expiração/lifecycle, auditoria, aprendizagem, filtros ricos, classificação de tráfego, contexto/redação, contratos MCP e Consultor |
+| `test.ps1` | Testes de parser, ajuda/UX, documentação, timestamps, `log summary`/filtros, contrato JSON-RPC MCP e cenários CLI/dry-run/JSON isolados |
 | `integration-vm.ps1` | 17 etapas destrutivas/reversíveis em VM sem rota padrão |
 
 A integração valida instalação/atualização, ETW com restauração, escopos

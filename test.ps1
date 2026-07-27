@@ -3,6 +3,8 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
 $root = Split-Path -Parent $PSCommandPath
 $main = Join-Path $root 'wufw.ps1'
 $pass = 0; $fail = 0
@@ -567,6 +569,57 @@ try {
         $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help dashboard 2>&1 | Out-String
         $LASTEXITCODE -eq 0 -and $out -match 'DASHBOARD WEB' -and $out -match 'advisor'
     }
+    Test-Check 'wufw help mcp documenta transporte, escopo e privacidade' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main help mcp 2>&1 | Out-String
+        $LASTEXITCODE -eq 0 -and $out -match 'MCP SERVER SOMENTE LEITURA' -and
+        $out -match 'stdio' -and $out -match '(?s)summary.+redacted.+full-local'
+    }
+    Test-Check 'wufw mcp recusa privacidade inválida' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main mcp --privacy irrestrita 2>&1 | Out-String
+        $LASTEXITCODE -eq 2 -and $out -match 'summary\|redacted\|full-local'
+    }
+    Test-Check 'wufw --json mcp é recusado sem contaminar JSON-RPC' {
+        $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json mcp 2>&1 | Out-String
+        $exit = $LASTEXITCODE
+        $obj = $out | ConvertFrom-Json
+        $exit -eq 2 -and $obj.ok -eq $false -and
+        "$($obj.messages[0].message)" -match 'stdout.+JSON-RPC'
+    }
+    Test-Check 'MCP stdio negocia, lista, consulta e limita privacidade sem ruído' {
+        $requests = @(
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
+            '{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}'
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_status","arguments":{"privacy":"full-local"}}}'
+            '{"jsonrpc":"2.0","id":4,"method":"resources/list","params":{}}'
+            '{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"wufw://capabilities"}}'
+        )
+        $raw = @($requests | & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main mcp --privacy redacted 2>&1)
+        $exit = $LASTEXITCODE
+        $parsed = @()
+        $valid = $true
+        foreach ($line in $raw) {
+            try { $parsed += ($line | ConvertFrom-Json -Depth 40 -ErrorAction Stop) }
+            catch { $valid = $false }
+        }
+        $init = $parsed | Where-Object id -eq 1
+        $tools = $parsed | Where-Object id -eq 2
+        $status = $parsed | Where-Object id -eq 3
+        $resources = $parsed | Where-Object id -eq 4
+        $read = $parsed | Where-Object id -eq 5
+        $exit -eq 0 -and $valid -and $parsed.Count -eq 5 -and
+        $init.result.protocolVersion -eq '2025-11-25' -and
+        @($tools.result.tools).Count -eq 11 -and
+        -not @($tools.result.tools | Where-Object { -not $_.annotations.readOnlyHint -or $_.annotations.destructiveHint }).Count -and
+        $status.result.isError -eq $false -and $status.result.structuredContent.privacy -eq 'redacted' -and
+        @($resources.result.resources).Count -eq 10 -and
+        $read.result.contents[0].mimeType -eq 'application/json'
+    }
+    Test-Check 'MCP retorna erro JSON-RPC para entrada malformada' {
+        $raw = @('{nao-json}' | & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main mcp 2>&1)
+        $obj = "$($raw[0])" | ConvertFrom-Json
+        $LASTEXITCODE -eq 0 -and $raw.Count -eq 1 -and $obj.error.code -eq -32700
+    }
     Test-Check 'wufw advisor show sem config mostra não configurado' {
         $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main advisor show 2>&1 | Out-String
         $LASTEXITCODE -eq 0 -and $out -match 'não configurado'
@@ -686,17 +739,37 @@ try {
         $server = Get-Content -LiteralPath $srv -Raw
         $client = Get-Content -LiteralPath $js -Raw
         $markup = Get-Content -LiteralPath $html -Raw
-        ($advisor -match '-TimeoutSec 30') -and
+        ($advisor -match 'TimeoutSeconds = 30') -and
+        ($advisor -match 'Min\(30, \$TimeoutSeconds\)') -and
         ($advisor -match "fallbackReason") -and
         ($advisor -match "tempo limite de 30s excedido") -and
         ($advisor -match 'enable_thinking.+\$true') -and
         ($advisor -match "thinking_budget.+256") -and
         ($advisor -match 'function Test-WufwAdvisorScope') -and
+        ($advisor -match 'Get-WufwAdvisorOpenAiTools') -and
+        ($advisor -match 'orçamento total de 50s excedido') -and
         ($advisor -match 'ESCOPO OBRIGATORIO') -and
         ($server -match 'fallbackReason\s*=\s*\$fallbackReason') -and
+        ($server -match 'contextTools\s*=\s*\$contextTools') -and
         ($client -match 'fallbackReason: .*fallbackReason') -and
+        ($client -match 'contextTools: Array\.isArray') -and
         ($markup -match 'análise offline.*fallbackReason') -and
-        ($markup -match "source === 'scope'.*fora do escopo")
+        ($markup -match "source === 'scope'.*fora do escopo") -and
+        ($markup -match 'Dados consultados')
+    }
+    Test-Check 'consultor renderiza Markdown estruturado sem inserir HTML bruto' {
+        $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'
+        $css = Join-Path (Split-Path -Parent $main) 'dashboard/public/style.css'
+        if (-not (Test-Path -LiteralPath $js) -or -not (Test-Path -LiteralPath $css)) { return $false }
+        $client = Get-Content -LiteralPath $js -Raw
+        $style = Get-Content -LiteralPath $css -Raw
+        ($client -match 'const inline = value =>') -and
+        ($client -match 'let s = esc\(value\)') -and
+        ($client -match 'tableDivider') -and
+        ($client -match '<pre><code>') -and
+        ($client -match 'data-table data-table-compact') -and
+        ($style -match '\.chat-content pre') -and
+        ($style -match '\.chat-content blockquote')
     }
     Test-Check 'rotulo de fluxo coloca IPv6 entre colchetes' {
         # "2001:4860:4860::8888:443" é um endereço IPv6 válido por si só: colado

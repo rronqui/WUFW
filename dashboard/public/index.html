@@ -1032,6 +1032,8 @@
                           ? ('(análise offline' + (msg.fallbackReason ? ' — ' + msg.fallbackReason : '') + ')')
                           : msg.source === 'llm' ? '(IA)'
                           : msg.source === 'scope' ? '(fora do escopo)' : ''"></span>
+                  <span class="chat-source" x-show="Array.isArray(msg.contextTools) && msg.contextTools.length"
+                        x-text="'Dados consultados: ' + msg.contextTools.map(t => t.replace(/^get_/, '').replace(/^query_/, '').replaceAll('_', ' ')).join(', ') + (msg.contextPrivacy === 'redacted' ? ' · sensíveis redigidos' : '')"></span>
                 </div>
               </template>
               <div x-show="advisorLoading" class="chat-bubble chat-assistant">

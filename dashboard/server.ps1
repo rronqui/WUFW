@@ -667,13 +667,15 @@ function Invoke-WufwWsHandleMessage {
                 $severity = 'info'
                 $advisorSource = 'expert'
                 $fallbackReason = $null
+                $contextTools = @()
+                $contextPrivacy = $null
                 try {
                     $advisorMessage = "$($msg.message)"
                     if ([string]::IsNullOrWhiteSpace($advisorMessage) -or $advisorMessage.Length -gt 4096) {
                         throw [ArgumentException]::new('a pergunta precisa ter entre 1 e 4096 caracteres.')
                     }
                     if (Get-Command -Name 'Invoke-WufwAdvisor' -ErrorAction SilentlyContinue) {
-                        $result = Invoke-WufwAdvisor -Message $advisorMessage -AiEndpoint $AiEndpoint
+                        $result = Invoke-WufwAdvisor -Message $advisorMessage -AiEndpoint $AiEndpoint -ContextShared $Shared
                         if ($result) {
                             $responseText = "$($result.text)"
                             $commands = @($result.commands | Where-Object { $_ -is [string] -and -not [string]::IsNullOrWhiteSpace("$_") })
@@ -683,6 +685,8 @@ function Invoke-WufwWsHandleMessage {
                             if ($result.fallbackReason) {
                                 $fallbackReason = "$($result.fallbackReason)".Substring(0, [Math]::Min(200, "$($result.fallbackReason)".Length))
                             }
+                            $contextTools = @($result.contextTools | Where-Object { "$_" -match '^[a-z][a-z0-9_]{0,63}$' } | Select-Object -First 12)
+                            if ($result.contextPrivacy) { $contextPrivacy = "$($result.contextPrivacy)" }
                         }
                     }
                 } catch {
@@ -699,6 +703,8 @@ function Invoke-WufwWsHandleMessage {
                         severity = $severity
                         source   = $advisorSource
                         fallbackReason = $fallbackReason
+                        contextTools = $contextTools
+                        contextPrivacy = $contextPrivacy
                     }
                 }
                 Send-WufwWsMessage $Client ($advMsg | ConvertTo-Json -Depth 6 -Compress)
@@ -1230,9 +1236,11 @@ function Invoke-WufwDashboardRoute {
                 $severity = 'info'
                 $advisorSource = 'expert'
                 $fallbackReason = $null
+                $contextTools = @()
+                $contextPrivacy = $null
                 try {
                     if (Get-Command -Name 'Invoke-WufwAdvisor' -ErrorAction SilentlyContinue) {
-                        $result = Invoke-WufwAdvisor -Message $userMsg -AiEndpoint $AiEndpoint
+                        $result = Invoke-WufwAdvisor -Message $userMsg -AiEndpoint $AiEndpoint -ContextShared $Shared
                         if ($result) {
                             $responseText = "$($result.text)"
                             $commands = @($result.commands | Where-Object { $_ -is [string] -and -not [string]::IsNullOrWhiteSpace("$_") })
@@ -1242,6 +1250,8 @@ function Invoke-WufwDashboardRoute {
                             if ($result.fallbackReason) {
                                 $fallbackReason = "$($result.fallbackReason)".Substring(0, [Math]::Min(200, "$($result.fallbackReason)".Length))
                             }
+                            $contextTools = @($result.contextTools | Where-Object { "$_" -match '^[a-z][a-z0-9_]{0,63}$' } | Select-Object -First 12)
+                            if ($result.contextPrivacy) { $contextPrivacy = "$($result.contextPrivacy)" }
                         }
                     }
                 } catch {
@@ -1255,6 +1265,8 @@ function Invoke-WufwDashboardRoute {
                     severity = $severity
                     source   = $advisorSource
                     fallbackReason = $fallbackReason
+                    contextTools = $contextTools
+                    contextPrivacy = $contextPrivacy
                 }
                 Send-WufwJsonResponse $response ($advResult | ConvertTo-Json -Depth 6 -Compress)
             }

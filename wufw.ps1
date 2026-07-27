@@ -6553,7 +6553,7 @@ function Assert-WufwDashboardModules {
 # O dashboard é opcional: uma cópia apenas do wufw.ps1, sem a pasta dashboard/,
 # precisa continuar administrando o firewall. Carregar sem guarda derrubava
 # TODOS os comandos já no parse do script.
-foreach ($moduleName in @('notifications.ps1', 'advisor.ps1')) {
+foreach ($moduleName in @('context.ps1', 'notifications.ps1', 'advisor.ps1', 'mcp.ps1')) {
     $modulePath = Join-Path $script:DashboardDir $moduleName
     if (Test-Path -LiteralPath $modulePath) { . $modulePath }
 }
@@ -7685,7 +7685,7 @@ function Invoke-WufwSelfTest {
         $script:AdvisorPath = Join-Path $script:Root 'advisor.json'
         try {
             [void](New-Item -ItemType Directory -Path $script:Root -Force)
-            Set-WufwAdvisorConfig -Endpoint 'http://x' -Key 'sk-y' -Model $null
+            Set-WufwAdvisorConfig -Endpoint 'http://localhost:11434/v1' -Key 'sk-y' -Model $null
             Remove-WufwAdvisorConfig
             -not (Test-Path -LiteralPath $script:AdvisorPath)
         } finally {
@@ -7782,9 +7782,128 @@ function Invoke-WufwSelfTest {
         }
         $valid
     }
+    Test-Case 'advisor LLM: botão Copiar não inclui crase nem explicação' {
+        $text = @'
+Use `wufw etw enable all` para ativar a auditoria.
+
+```powershell
+wufw status verbose
+```
+'@
+        $commands = @(Get-WufwAdvisorCommandsFromText $text)
+        $commands.Count -eq 2 -and
+        'wufw etw enable all' -in $commands -and
+        'wufw status verbose' -in $commands -and
+        -not @($commands | Where-Object { $_ -match '`|para ativar' }).Count
+    }
     Test-Case 'advisor: entrada excessiva é recusada antes de consultar endpoint' {
         try { [void](Invoke-WufwAdvisor -Message ('x' * 4097) -AiEndpoint 'http://127.0.0.1:1/v1'); $false }
         catch { $_.Exception.Message -match '4096' }
+    }
+    Test-Case 'contexto: catálogo cobre todas as telas e não expõe mutações' {
+        $names = @((Get-WufwContextToolDefinitions).name)
+        @(
+            'get_status','list_rules','get_audit','get_doctor','get_exposure',
+            'query_traffic','query_logs','get_history','get_posture_changes',
+            'get_alerts','get_capabilities'
+        ) | ForEach-Object { if ($_ -notin $names) { return $false } }
+        -not @($names | Where-Object { $_ -match 'set|add|delete|remove|allow|deny|apply|enable|disable' }).Count
+    }
+    Test-Case 'contexto: redacao preserva correlação sem revelar IP e caminho' {
+        $data = [ordered]@{
+            src='203.0.113.9';dst='198.51.100.4'
+            app='C:\Users\Pessoa\segredo\cliente.exe'
+            text='allow from 203.0.113.9 and 2001:db8::9; log 203.0.113.9'
+        }
+        $a = Protect-WufwContextData -Data $data -Privacy redacted
+        $b = Protect-WufwContextData -Data $data -Privacy redacted
+        $json = $a | ConvertTo-Json -Compress
+        $json -notmatch '203\.0\.113\.9|198\.51\.100\.4|2001:db8::9|Users\\\\Pessoa' -and
+        $a.src -eq $b.src -and $a.text -match ([regex]::Escape($a.src)) -and
+        $a.app -eq '<aplicativo:cliente.exe>'
+    }
+    Test-Case 'contexto: identificador informado pelo usuário pode permanecer seletivamente' {
+        $data = @{src='203.0.113.9';dst='198.51.100.4';text='203.0.113.9 falou com 198.51.100.4'}
+        $r = Protect-WufwContextData -Data $data -Privacy redacted -AllowedValues @('203.0.113.9')
+        $r.src -eq '203.0.113.9' -and $r.text -match '203\.0\.113\.9' -and
+        $r.dst -ne '198.51.100.4' -and $r.text -notmatch '198\.51\.100\.4'
+    }
+    Test-Case 'contexto: ferramenta não eleva privacidade acima do teto' {
+        (Resolve-WufwContextPrivacy -Requested 'full-local' -Maximum 'redacted') -eq 'redacted' -and
+        (Resolve-WufwContextPrivacy -Requested 'summary' -Maximum 'full-local') -eq 'summary'
+    }
+    Test-Case 'contexto: argumentos desconhecidos e limites inválidos são recusados' {
+        $badField = try { Invoke-WufwContextTool query_logs @{comando='delete';limit=10}; $false } catch { $_.Exception.Message -match 'argumento desconhecido' }
+        $badLimit = try { Invoke-WufwContextTool query_logs @{limit=1001}; $false } catch { $_.Exception.Message -match 'limit fora do intervalo' }
+        $badRange = try { Invoke-WufwContextTool get_history @{range='all'}; $false } catch { $_.Exception.Message -match 'range precisa' }
+        $badField -and $badLimit -and $badRange
+    }
+    Test-Case 'contexto: logs sintéticos respeitam filtro, limite e redacao' {
+        $now = [DateTimeOffset]::UtcNow
+        $shared = New-WufwDashboardShared
+        [void]$shared.Buffer.Add([pscustomobject]@{Time=$now;Action='DROP';Protocol='TCP';SrcIp='203.0.113.9';SrcPort='50000';DstIp='192.168.1.2';DstPort='445';Path='RECEIVE';Size='60';Application='C:\a.exe'})
+        [void]$shared.Buffer.Add([pscustomobject]@{Time=$now;Action='ALLOW';Protocol='UDP';SrcIp='198.51.100.1';SrcPort='53';DstIp='192.168.1.2';DstPort='53000';Path='SEND';Size='70';Application='C:\b.exe'})
+        $r = Invoke-WufwContextTool -Name query_logs -Arguments @{action='DROP';limit=1} -Shared $shared -MaximumPrivacy redacted
+        @($r.data.items).Count -eq 1 -and $r.data.matched -eq 1 -and
+        "$($r.data.items[0].src)" -ne '203.0.113.9' -and $r.data.items[0].dstPort -eq '445'
+    }
+    Test-Case 'contexto: histórico é paginado e anuncia continuação' {
+        $oldRoot = $script:Root
+        $oldHistory = $script:HistoryDir
+        $tempRoot = Join-Path $env:TEMP ('wufw-context-history-' + [guid]::NewGuid().ToString('N'))
+        try {
+            $script:Root = $tempRoot
+            $script:HistoryDir = Join-Path $tempRoot 'history'
+            [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force)
+            $base = [DateTimeOffset]::UtcNow.AddMinutes(-10)
+            for ($i=0; $i -lt 5; $i++) {
+                Add-WufwHistoryTick -Summary @{Total=1;Allowed=1;Dropped=0;Lost=0;Noise=0;TopSources=@();TopPorts=@()} -Now $base.AddMinutes($i)
+            }
+            $r = Invoke-WufwContextTool -Name get_history -Arguments @{range='24h';limit=2;offset=0} -MaximumPrivacy summary
+            $r.data.totalBuckets -eq 5 -and @($r.data.buckets).Count -eq 2 -and
+            -not $r.data.Contains('topSources') -and -not $r.data.Contains('alerts') -and
+            $r.truncated -and $r.nextOffset -eq 2
+        }
+        finally {
+            $script:Root = $oldRoot
+            $script:HistoryDir = $oldHistory
+            if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    Test-Case 'MCP: initialize anuncia ferramentas e recursos somente leitura' {
+        $r = Invoke-WufwMcpRequest -Request ([pscustomobject]@{
+            jsonrpc='2.0';id=1;method='initialize';params=[pscustomobject]@{protocolVersion='2025-11-25'}
+        })
+        $r.result.protocolVersion -eq '2025-11-25' -and
+        $r.result.capabilities.tools.listChanged -eq $false -and
+        $r.result.capabilities.resources.subscribe -eq $false
+    }
+    Test-Case 'MCP: catálogo marca todas as ferramentas como não destrutivas' {
+        $r = Invoke-WufwMcpRequest -Request ([pscustomobject]@{jsonrpc='2.0';id=2;method='tools/list';params=[pscustomobject]@{}})
+        @($r.result.tools).Count -eq 11 -and
+        -not @($r.result.tools | Where-Object { -not $_.annotations.readOnlyHint -or $_.annotations.destructiveHint }).Count
+    }
+    Test-Case 'MCP: ferramenta desconhecida falha sem execução arbitrária' {
+        $r = Invoke-WufwMcpRequest -Request ([pscustomobject]@{
+            jsonrpc='2.0';id=3;method='tools/call'
+            params=[pscustomobject]@{name='delete_all_rules';arguments=[pscustomobject]@{}}
+        })
+        $r.result.isError -eq $true -and "$($r.result.content[0].text)" -match 'desconhecida'
+    }
+    Test-Case 'advisor: ferramentas OpenAI não permitem pedir nível de privacidade' {
+        $tools = @(Get-WufwAdvisorOpenAiTools)
+        $tools.Count -eq 11 -and
+        -not @($tools | Where-Object { $_.function.parameters.properties.Contains('privacy') }).Count
+    }
+    Test-Case 'advisor: extrai somente identificadores já divulgados na pergunta' {
+        $values = @(Get-WufwAdvisorDisclosedValues 'Por que 203.0.113.9 falou com [2001:db8::1] e 2001:db8:1::/64?')
+        '203.0.113.9' -in $values -and '2001:db8::1' -in $values -and '2001:db8:1::/64' -in $values
+    }
+    Test-Case 'advisor: endpoint público exige HTTPS e rede privada pode usar HTTP' {
+        $publicBlocked = try { [void](Assert-WufwAdvisorEndpoint 'http://example.com/v1'); $false } catch { $_.Exception.Message -match 'HTTPS' }
+        $publicTls = try { [void](Assert-WufwAdvisorEndpoint 'https://example.com/v1'); $true } catch { $false }
+        $privateHttp = try { [void](Assert-WufwAdvisorEndpoint 'http://192.168.1.20:11434/v1'); $true } catch { $false }
+        $publicBlocked -and $publicTls -and $privateHttp
     }
 
     Test-Case 'server: protocolo WS traffic tem campos obrigatórios' {
@@ -8028,7 +8147,7 @@ USO
   TÓPICOS: options, rules, temporary, learn, audit, status, reports, config,
            schema, json, doctor, explain, recovery, templates, limit, logging,
            monitor, etw, harden, apps, install, compatibility, troubleshooting,
-           testing, safety, dashboard, all
+           testing, safety, dashboard, mcp, all
 
 COMECE COM SEGURANÇA
   wufw doctor
@@ -8641,6 +8760,25 @@ DASHBOARD WEB
 
   Sem configuracao IA, o Consultor opera offline com analise deterministica.
 "@
+        mcp = @"
+MCP SERVER SOMENTE LEITURA
+  wufw mcp [--privacy summary|redacted|full-local]
+
+  Inicia um servidor Model Context Protocol por stdio. Nao abre porta TCP e
+  nunca cria, altera ou remove regras. Disponibiliza ao cliente MCP:
+  - status, regras, auditoria e doctor
+  - exposicao, listeners e processos
+  - trafego, logs e historico
+  - mudancas de postura, alertas, cobertura e pontos cegos
+
+  PRIVACIDADE
+    summary      somente contagens e agregacoes
+    redacted     padrao; pseudonimiza IPs, hosts e caminhos
+    full-local   dados integrais; use somente com cliente/LLM local confiavel
+
+  O nivel e um teto do servidor: uma ferramenta nunca pode elevar a privacidade
+  acima do modo escolhido no arranque. stdout pertence exclusivamente ao MCP.
+"@
     }
     $key = $Topic.ToLowerInvariant()
     if ($key -eq '' -or $key -eq 'summary') { Write-WufwHelpBlock $summary; return }
@@ -8653,7 +8791,7 @@ DASHBOARD WEB
         'confirm'='recovery'; 'rollback'='recovery'; 'init'='templates'; 'suggest'='templates'
         'log'='logging'; 'unharden'='harden'; 'app'='apps'; 'uninstall'='install'; 'self-test'='testing'
         'limit-watcher'='limit'
-        'dashboard'='dashboard'
+        'dashboard'='dashboard'; 'mcp'='mcp'
     }
     if ($aliases.ContainsKey($key)) { $key = $aliases[$key] }
     if ($key -eq 'all') {
@@ -8677,7 +8815,7 @@ DASHBOARD WEB
 
 function Get-WufwClosestCommand {
     param([string]$InputCommand)
-    $commands = @('enable','disable','reload','reset','status','show','default','allow','deny','reject','limit','insert','prepend','delete','temporary','learn','cleanup','logging','app','etw','log','monitor','doctor','explain','validate','diff','export','import','apply','snapshot','init','suggest','confirm','rollback','recovery','harden','unharden','self-test','version','help','limit-watcher','advisor','dashboard')
+    $commands = @('enable','disable','reload','reset','status','show','default','allow','deny','reject','limit','insert','prepend','delete','temporary','learn','cleanup','logging','app','etw','log','monitor','doctor','explain','validate','diff','export','import','apply','snapshot','init','suggest','confirm','rollback','recovery','harden','unharden','self-test','version','help','limit-watcher','advisor','dashboard','mcp')
     $a = "$InputCommand".ToLowerInvariant()
     $ranked = foreach($candidate in $commands) {
         $previous = @(0..$candidate.Length)
@@ -8731,6 +8869,20 @@ function Invoke-WufwMain {
         }
         'app'     { Invoke-WufwAppCommand $rest; break }
         'advisor' { Assert-WufwDashboardModules @('advisor.ps1'); Invoke-WufwAdvisorCommand $rest; break }
+        'mcp'     {
+            Assert-WufwDashboardModules @('context.ps1','mcp.ps1','history.ps1','server.ps1')
+            $privacy = 'redacted'
+            if ($rest.Count -gt 0) {
+                if ($rest.Count -ne 2 -or "$($rest[0])" -ne '--privacy' -or "$($rest[1])" -notin @('summary','redacted','full-local')) {
+                    throw 'uso: wufw mcp [--privacy summary|redacted|full-local]'
+                }
+                $privacy = "$($rest[1])"
+            }
+            . (Join-Path $script:DashboardDir 'history.ps1')
+            . (Join-Path $script:DashboardDir 'server.ps1')
+            Start-WufwMcpServer -Privacy $privacy
+            break
+        }
         'etw'     { Invoke-WufwEtwCommand $rest; break }
         'log'     {
             $sub = if ($rest.Count -gt 0) { $rest[0].ToLower() } else { '' }
@@ -8921,6 +9073,14 @@ if (-not $script:InputError -and $script:DashboardPortSet -and -not $script:Opt.
 if (-not $script:InputError -and $script:Opt.NoOpen -and -not $script:Opt.Dashboard) { $script:InputError = '--no-open só é válido com --dashboard.' }
 if (-not $script:InputError -and $script:Opt.AiEndpoint -and -not $script:Opt.Dashboard) { $script:InputError = '--ai-endpoint só é válido com --dashboard.' }
 if (-not $script:InputError -and $script:Opt.Dashboard -and ($script:DashboardPort -lt 1024 -or $script:DashboardPort -gt 65535)) { $script:InputError = '--dashboard-port precisa estar entre 1024 e 65535.' }
+if (-not $script:InputError -and $script:Opt.Json -and $firstToken -eq 'mcp') { $script:InputError = '--json não é suportado por mcp; stdout é reservado ao protocolo JSON-RPC.' }
+if (-not $script:InputError -and $firstToken -eq 'mcp') {
+    $mcpArgs = if ($tokens.Count -gt 1) { @($tokens.ToArray()[1..($tokens.Count - 1)]) } else { @() }
+    if ($mcpArgs.Count -gt 0 -and
+        ($mcpArgs.Count -ne 2 -or "$($mcpArgs[0])" -ne '--privacy' -or "$($mcpArgs[1])" -notin @('summary','redacted','full-local'))) {
+        $script:InputError = 'uso: wufw mcp [--privacy summary|redacted|full-local]'
+    }
+}
 if ($script:WufwShowVersion -or $firstToken -in @('self-test', 'help', '--help', '-h', 'version', 'doctor', 'validate') -or
     ($firstToken -eq 'etw' -and ($tokens.Count -lt 2 -or "$($tokens[1])".ToLowerInvariant() -eq 'status'))) {
     $script:SkipStoreInit = $true
@@ -8953,7 +9113,7 @@ try {
     if ($script:WufwShowVersion) { Set-WufwResultData ([ordered]@{version=$script:WufwVersion}); Write-Wufw "wufw $($script:WufwVersion)"; }
     elseif ($script:Opt.Dashboard) {
         if ($tokens.Count -gt 0) { throw "uso: wufw --dashboard [--dashboard-port N] [--no-open] [--ai-endpoint URL]" }
-        Assert-WufwDashboardModules @('history.ps1', 'server.ps1', 'advisor.ps1', 'notifications.ps1')
+        Assert-WufwDashboardModules @('history.ps1', 'server.ps1', 'context.ps1', 'advisor.ps1', 'notifications.ps1')
         . (Join-Path $script:DashboardDir 'history.ps1')
         . (Join-Path $script:DashboardDir 'server.ps1')
         Start-WufwDashboard -Port $script:DashboardPort -NoOpen:$script:Opt.NoOpen -AiEndpoint $script:Opt.AiEndpoint
