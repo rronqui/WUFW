@@ -834,6 +834,23 @@ function wufwApp() {
     },
     copiado: null,
 
+    // Só os atalhos que têm efeito na seção atual. "1-6: visões" também era
+    // enganoso: são as ABAS do Tráfego, não as seções do painel.
+    atalhosDaSecao() {
+      const comuns = 'g+tecla: seções · ?: ajuda';
+      const filtros = 'd/a: drops/allows · n: ruído · p: pausar · +/−: janela';
+      switch (this.view) {
+        case 'traffic':
+          return `${comuns} · 1-6: abas · ${filtros} · f: filtro`;
+        case 'overview':
+          return `${comuns} · ${filtros}`;
+        case 'logs':
+          return `${comuns} · f: filtro`;
+        default:
+          return comuns;
+      }
+    },
+
     openHelp() { this.showHelp = true; },
     closeHelp() { this.showHelp = false; },
     closeDetail() { Alpine.store('traffic').detailOpen = false; },
@@ -865,6 +882,16 @@ function wufwApp() {
         }
         return;
       }
+      // Atalhos de tráfego mudavam estado em QUALQUER seção: apertar 'd' na
+      // tela de Regras ligava um filtro que o operador não via, e ainda o
+      // enviava ao servidor. Só valem onde o efeito é visível — Tráfego e
+      // Visão geral mostram a mesma janela filtrada; as abas 1-6 só existem
+      // no Tráfego.
+      const emTrafego = this.view === 'traffic';
+      const veTrafego = emTrafego || this.view === 'overview';
+      if (!veTrafego && ['1','2','3','4','5','6','d','a','n','p','c','+','=','-'].includes(e.key)) return;
+      if (!emTrafego && ['1','2','3','4','5','6'].includes(e.key)) return;
+
       switch (e.key) {
         case 'Escape':
           break;
@@ -895,11 +922,19 @@ function wufwApp() {
         case 'c':
           t.sparkline = [];
           break;
-        case 'f':
-          e.preventDefault();
-          const fi = document.querySelector('.filter-input');
-          if (fi) fi.focus();
+        case 'f': {
+          // Mirava sempre o filtro do Tráfego, o primeiro do documento. Em
+          // Logs — que tem três filtros próprios — o foco ia para um campo
+          // oculto e simplesmente não acontecia nada. Agora procura dentro da
+          // seção ativa e só foca o que está visível.
+          const painel = document.querySelector('#panel-' + this.view);
+          const alvo = painel
+            ? [...painel.querySelectorAll('input.filter-input, input[type="text"]')]
+                .find(el => el.offsetParent !== null)
+            : null;
+          if (alvo) { e.preventDefault(); alvo.focus(); alvo.select?.(); }
           break;
+        }
         case '+': case '=':
           e.preventDefault();
           adjustWindowGlobal(1);
@@ -1015,6 +1050,14 @@ function wufwTrafficPanel() {
         Alpine.store('traffic').mode = this.mode;
         sendViewState();
         this.$nextTick(() => this.renderCharts());
+      });
+      // Mão contrária: os atalhos 1-6 escrevem no store, e sem isto a aba
+      // visível não mudava — pior, o servidor passava a achar que o cliente
+      // estava em outra aba. A guarda de igualdade impede o laço com o $watch
+      // acima.
+      Alpine.effect(() => {
+        const m = Alpine.store('traffic').mode;
+        if (m && m !== this.mode) this.mode = m;
       });
       // Render charts on traffic data changes
       Alpine.effect(() => {

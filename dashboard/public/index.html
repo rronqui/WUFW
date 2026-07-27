@@ -1138,14 +1138,16 @@
             <div class="help-row"><kbd>g</kbd> <kbd>c</kbd> <span>Consultor</span></div>
           </div>
           <div class="help-section">
-            <h3>Tráfego</h3>
-            <div class="help-row"><kbd>1</kbd>–<kbd>6</kbd> <span>Alternar visões</span></div>
+            <!-- O escopo estava implícito e não era verdade: estes atalhos
+                 disparavam em qualquer seção, mudando estado invisível. -->
+            <h3>Tráfego <span class="help-scope">e Visão geral</span></h3>
             <div class="help-row"><kbd>d</kbd> <span>Só drops</span></div>
             <div class="help-row"><kbd>a</kbd> <span>Só allows</span></div>
             <div class="help-row"><kbd>n</kbd> <span>Ruído de rede local</span></div>
             <div class="help-row"><kbd>p</kbd> <span>Pausar / retomar</span></div>
-            <div class="help-row"><kbd>f</kbd> <span>Foco no filtro</span></div>
             <div class="help-row"><kbd>+</kbd>/<kbd>−</kbd> <span>Ajustar janela</span></div>
+            <div class="help-row"><kbd>1</kbd>–<kbd>6</kbd> <span>Abas do Tráfego <span class="help-scope">(só lá)</span></span></div>
+            <div class="help-row"><kbd>f</kbd> <span>Foco no filtro <span class="help-scope">(Tráfego e Logs)</span></span></div>
           </div>
           <div class="help-section">
             <h3>Geral</h3>
@@ -1160,7 +1162,9 @@
 
   <footer class="footer" role="contentinfo">
     <span>WUFW Dashboard — somente leitura</span>
-    <span class="footer-muted">g+tecla: seções · 1-6: visões · d/a: drops/allows · p: pausar · f: filtro · ?: ajuda</span>
+    <!-- Anunciava a lista inteira em toda seção, inclusive atalhos que ali não
+         fazem nada. Agora mostra só o que vale onde o operador está. -->
+    <span class="footer-muted" x-text="atalhosDaSecao()"></span>
   </footer>
 
   <script src="/public/vendor/echarts.min.js"></script>

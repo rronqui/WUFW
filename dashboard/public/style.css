@@ -619,6 +619,7 @@ img { max-width: 100%; }
 .expo-row-exposto { background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .expo-fix { margin-left: 8px; }
 .sec-title { margin: 20px 0 6px; }
+.help-scope { color: var(--text-muted); font-weight: 400; font-size: var(--fs-xs); }
 .change-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .change-item {
   display: flex; align-items: center; gap: 10px;

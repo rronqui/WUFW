@@ -600,6 +600,25 @@ try {
         $avisoOk = $src -match 'Fluxos sem atribuição de processo|sourceReason'
         $temResolver -and $coletorOk -and $blindOk -and $tailOk -and $guardaFlags -and $avisoOk
     }
+    Test-Check 'atalhos de trafego so valem onde o efeito e visivel' {
+        # 'd' na tela de Regras ligava um filtro invisivel e ainda o mandava ao
+        # servidor; '1'-'6' escreviam no store sem trocar a aba, dessincronizando
+        # cliente e servidor; 'f' mirava sempre o filtro do Trafego, entao em
+        # Logs -- que tem tres filtros proprios -- nao fazia nada.
+        $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'
+        if (-not (Test-Path -LiteralPath $js)) { return $false }
+        $src = Get-Content -LiteralPath $js -Raw
+        $escopo = ($src -match "const emTrafego = this\.view === 'traffic'") -and
+                  ($src -match 'if \(!veTrafego &&') -and ($src -match 'if \(!emTrafego &&')
+        # store -> componente, senao a aba visivel nao muda com 1-6.
+        $sincro = $src -match "const m = Alpine\.store\('traffic'\)\.mode;\s*\r?\n\s*if \(m && m !== this\.mode\)"
+        # 'f' procura dentro do painel ATIVO e so foca o que esta visivel.
+        $foco = ($src -match "querySelector\('#panel-' \+ this\.view\)") -and
+                ($src -match 'el\.offsetParent !== null')
+        # Rodape contextual em vez da lista fixa.
+        $rodape = $src -match 'atalhosDaSecao\(\)'
+        $escopo -and $sincro -and $foco -and $rodape
+    }
     Test-Check 'aba Apps segue a fonte real, nao um valor fixo' {
         $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'
         if (-not (Test-Path -LiteralPath $js)) { return $false }
