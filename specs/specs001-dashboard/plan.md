@@ -193,7 +193,7 @@ Tabela completa de tarefas (com dependências, AC e paralelização) está em
 | `install.ps1:155` | Rollback | Restaurar `dashboard/` do backup |
 | `uninstall.ps1:60+` | Verificação de porta | TcpListener probe + alerta |
 | `uninstall.ps1:após-perfis` | Cleanup | Remove `history/` e `advisor.json` com `-PurgeState` |
-| `integration-vm.ps1` | Etapa observabilidade | Iniciar dashboard, GET `/api/status`, `/api/rules` |
+| `integration-vm.ps1` | Etapa observabilidade | Iniciar dashboard, GET `/`, `/api/rules` |
 
 ## Verificação
 
@@ -203,8 +203,9 @@ Tabela completa de tarefas (com dependências, AC e paralelização) está em
 # 1. Iniciar dashboard sem browser
 pwsh -NoProfile -File .\wufw.ps1 --dashboard --no-open
 
-# 2. Verificar API
-(Invoke-RestMethod http://localhost:8420/api/status).active  # esperado: $true/$false
+# 2. Verificar frontend e API interna consumida
+(Invoke-WebRequest http://localhost:8420/).StatusCode          # esperado: 200
+@(Invoke-RestMethod http://localhost:8420/api/rules).Count     # esperado: >= 0
 
 # 3. Em outro terminal, gerar tráfego sintético
 $env:WUFW_LOG = "$env:TEMP\wufw-test.log"

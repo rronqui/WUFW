@@ -7939,7 +7939,33 @@ wufw status verbose
     }
     Test-Case 'server: estado compartilhado é sincronizado' {
         $shared = New-WufwDashboardShared
-        $shared.Window -eq 60 -and $shared.Paused -eq $false -and $shared.Clients -ne $null
+        $shared.Window -eq 60 -and $shared.Paused -eq $false -and
+        $null -ne $shared.Clients -and $null -ne $shared.AdvisorJobs -and
+        $null -ne $shared.AdvisorRequestTimes
+    }
+    Test-Case 'server: snapshot do consultor é limitado e preserva cobertura' {
+        $shared = New-WufwDashboardShared
+        $shared.Source = 'etw'
+        $shared.SourceReason = 'teste'
+        $shared.Elevated = $true
+        $shared.BlindSpots = @('ponto cego')
+        for ($i=0; $i -lt ($script:WufwAdvisorSnapshotMaxEntries + 3); $i++) {
+            [void]$shared.Buffer.Add([pscustomobject]@{sequence=$i})
+        }
+        $snapshot = Get-WufwAdvisorSharedSnapshot $shared
+        @($snapshot.entries).Count -eq $script:WufwAdvisorSnapshotMaxEntries -and
+        $snapshot.entries[0].sequence -eq 3 -and $snapshot.source -eq 'etw' -and
+        $snapshot.elevated -and @($snapshot.blindSpots).Count -eq 1
+    }
+    Test-Case 'server: resposta do worker é saneada antes do frontend' {
+        $data = New-WufwAdvisorResponseData ([pscustomobject]@{
+            text='ok';commands=@('wufw status','',42);tables=@(@{a=1})
+            severity='info';source='llm';fallbackReason=('x' * 250)
+            contextTools=@('get_status','../bad','get_exposure');contextPrivacy='redacted'
+        })
+        $data.text -eq 'ok' -and @($data.commands).Count -eq 1 -and
+        @($data.contextTools).Count -eq 2 -and $data.fallbackReason.Length -eq 200 -and
+        $data.contextPrivacy -eq 'redacted'
     }
     Test-Case 'server: preferências de abas são isoladas e validadas atomicamente' {
         $a=[ordered]@{Window=60;Paused=$false;DropsOnly=$false;AllowsOnly=$false;ShowNoise=$false;Mode='flows';RuntimeFilter=$null}
@@ -7981,9 +8007,11 @@ wufw status verbose
     Test-Case 'server: origem web precisa ser a mesma interface local' {
         $same=[pscustomobject]@{Headers=@{Origin='http://localhost:8420'};LocalEndPoint=[pscustomobject]@{Port=8420}}
         $evil=[pscustomobject]@{Headers=@{Origin='https://example.invalid'};LocalEndPoint=[pscustomobject]@{Port=8420}}
+        $crossSiteGet=[pscustomobject]@{Headers=@{'Sec-Fetch-Site'='cross-site'};LocalEndPoint=[pscustomobject]@{Port=8420}}
         $tool=[pscustomobject]@{Headers=@{};LocalEndPoint=[pscustomobject]@{Port=8420}}
         (Test-WufwDashboardRequestOrigin $same) -and
         -not (Test-WufwDashboardRequestOrigin $evil) -and
+        -not (Test-WufwDashboardRequestOrigin $crossSiteGet) -and
         (Test-WufwDashboardRequestOrigin $tool)
     }
     Test-Case 'history: faixa 24h inclui o arquivo do dia anterior' {
@@ -8996,6 +9024,13 @@ function Invoke-WufwMain {
             if ($rest.Count -eq 1 -and $rest[0] -eq 'expire-temporary') { Invoke-WufwExpireTemporaryRules; break }
             if ($rest.Count -gt 0 -and $rest[0] -eq 'prepare-uninstall') { Invoke-WufwPrepareUninstall; break }
             if ($rest.Count -eq 2 -and $rest[0] -eq 'rollback') { $script:Opt.Force=$true; Invoke-WufwRollbackRecovery $rest[1]; break }
+            if ($rest.Count -eq 1 -and $rest[0] -eq 'advisor-worker') {
+                Assert-WufwDashboardModules @('advisor.ps1','context.ps1','history.ps1','server.ps1')
+                . (Join-Path $script:DashboardDir 'history.ps1')
+                . (Join-Path $script:DashboardDir 'server.ps1')
+                Invoke-WufwAdvisorWorkerCommand
+                break
+            }
             throw 'subcomando interno desconhecido.'
         }
         { $_ -in 'allow', 'deny', 'reject', 'limit' } { Add-WufwRuleCommand $Tokens; break }

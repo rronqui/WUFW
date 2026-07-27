@@ -352,6 +352,65 @@ function Invoke-WufwAdvisor {
     return $expert
 }
 
+function Invoke-WufwAdvisorWorkerCommand {
+    <#
+    .SYNOPSIS
+        Executa uma consulta do Dashboard em um processo filho isolado.
+    .DESCRIPTION
+        O protocolo interno usa um único JSON em stdin e um único JSON em
+        stdout. Assim, rede, timeout e ferramentas locais caras do consultor
+        não ocupam o loop HTTP/WebSocket do Dashboard.
+    #>
+    $script:Opt.Quiet = $true
+    $output = $null
+    try {
+        $raw = [Console]::In.ReadToEnd()
+        if ([string]::IsNullOrWhiteSpace($raw)) {
+            throw [ArgumentException]::new('requisição interna vazia.')
+        }
+        if ($raw.Length -gt (8 * 1024 * 1024)) {
+            throw [IO.InvalidDataException]::new('requisição interna excede 8 MiB.')
+        }
+
+        $request = $raw | ConvertFrom-Json -Depth 40 -ErrorAction Stop
+        $message = "$($request.message)"
+        if ([string]::IsNullOrWhiteSpace($message) -or $message.Length -gt 4096) {
+            throw [ArgumentException]::new('a pergunta precisa ter entre 1 e 4096 caracteres.')
+        }
+
+        $buffer = [Collections.Generic.List[object]]::new()
+        foreach ($entry in @($request.shared.entries)) {
+            if ($null -ne $entry) { [void]$buffer.Add($entry) }
+        }
+        $shared = [hashtable]::Synchronized(@{
+            Buffer        = $buffer
+            Source        = "$($request.shared.source)"
+            SourceReason  = "$($request.shared.sourceReason)"
+            EtwFlags      = $request.shared.etwFlags
+            Elevated      = [bool]$request.shared.elevated
+            LogAccessible = [bool]$request.shared.logAccessible
+            HistoryPaused = [bool]$request.shared.historyPaused
+            BlindSpots    = @($request.shared.blindSpots)
+            Alerts        = @($request.shared.alerts)
+            Beacons       = @($request.shared.beacons)
+        })
+
+        $result = Invoke-WufwAdvisor -Message $message `
+            -AiEndpoint $(if ($request.aiEndpoint) { "$($request.aiEndpoint)" } else { $null }) `
+            -ContextShared $shared -Offline:([bool]$request.offline)
+        $output = [ordered]@{ ok = $true; result = $result }
+    }
+    catch {
+        $output = [ordered]@{
+            ok    = $false
+            error = "$($_.Exception.Message)"
+        }
+    }
+
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    [Console]::Out.WriteLine((ConvertTo-Json -InputObject $output -Depth 30 -Compress))
+}
+
 function Invoke-WufwAdvisorExpert {
     <#
     .SYNOPSIS

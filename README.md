@@ -189,6 +189,31 @@ de 30 segundos e a pergunta inteira possui orçamento de 50 segundos, incluindo
 uma rodada de ferramentas e a resposta final. Endpoints públicos precisam usar
 HTTPS; HTTP é aceito apenas em loopback ou em endereços privados locais.
 
+No Dashboard, cada consulta do Consultor é executada por um processo isolado e
+concluída de forma assíncrona. Enquanto o modelo ou uma ferramenta de contexto
+está trabalhando, HTTP, WebSocket e coleta de telemetria continuam atendidos.
+Há no máximo duas consultas simultâneas e dez por minuto.
+
+A API HTTP é implementação interna do frontend, não uma API pública estável.
+Sua superfície suportada é:
+
+| Método | Caminho | Uso |
+|---|---|---|
+| `GET` | `/api/rules` | Regras declaradas |
+| `GET` | `/api/audit` | Auditoria estrutural |
+| `GET` | `/api/exposure` | Portas em escuta e exposição |
+| `GET` | `/api/resolve?ips=...` | DNS reverso limitado |
+| `GET` | `/api/logs?...` | Recorte paginado de eventos |
+| `GET` | `/api/history?range=...` | Histórico agregado |
+| `GET` | `/api/posture?range=...` | Mudanças de postura |
+| `GET` | `/api/advisor/config` | Configuração não secreta do Consultor |
+| `POST` | `/api/advisor/chat` | Fallback do Consultor quando o WebSocket cai |
+| `GET` upgrade | `/ws` | Estado, tráfego, alertas e Consultor em tempo real |
+
+Requisições de browser precisam ter origem local válida; `Sec-Fetch-Site`
+cross-site também é recusado. Estado, alertas e preferências de visualização
+trafegam pelo WebSocket e não possuem endpoints REST duplicados.
+
 ## Comandos de regras
 
 ```powershell

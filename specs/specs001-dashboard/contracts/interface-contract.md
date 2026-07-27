@@ -90,39 +90,6 @@ Serve arquivo estático a partir de `dashboard/public/`. Mapeamento MIME:
 
 Status `404` se arquivo não existir. Bloqueia `..` (path traversal).
 
-### `GET /api/status`
-
-Estado atual do firewall.
-
-#### Response 200
-
-```json
-{
-  "ok": true,
-  "data": {
-    "active": true,
-    "defaults": {"incoming":"deny","outgoing":"allow"},
-    "logging": "medium",
-    "drift": false,
-    "generation": 5,
-    "temporary": [
-      {"id":"r-abc...","expiresAt":"2026-07-24T18:30:00Z","remainingSeconds":1800}
-    ],
-    "elevated": true,
-    "profile": {"domain":"on","private":"on","public":"on"}
-  }
-}
-```
-
-`drift = null` quando sem elevação (AC-014).
-`elevated` reflete `Test-WufwAdmin` no momento da resposta.
-
-#### Errors
-
-| Código | Quando |
-|---|---|
-| 500 | `state.json` corrompido ou ACL negada |
-
 ### `GET /api/rules`
 
 Lista de regras declaradas (do `state.json`).
@@ -149,26 +116,6 @@ Lista de regras declaradas (do `state.json`).
       }
     ],
     "count": 1
-  }
-}
-```
-
-### `GET /api/doctor`
-
-Saída de `Invoke-WufwDoctor` capturada em `$script:ResultData`.
-
-#### Response 200
-
-```json
-{
-  "ok": true,
-  "data": {
-    "checks": [
-      {"name":"platform","level":"ok","message":"Windows 11"},
-      {"name":"profiles","level":"ok","message":"todos os perfis carregados"},
-      {"name":"drift","level":"warn","message":"1 regra divergente"}
-    ],
-    "summary": {"ok":7,"warn":1,"error":0}
   }
 }
 ```
@@ -354,87 +301,10 @@ Campos:
 | 429 | Rate limit excedido (10 chamadas/min, retorna resposta expert com nota) |
 | 500 | Erro inesperado (não confundir com fallback de LLM) |
 
-### `GET /api/alerts`
-
-Lê `alerts.json` e o estado atual.
-
-#### Response 200
-
-```json
-{
-  "ok": true,
-  "data": {
-    "config": {
-      "version": 1,
-      "notifications": {"portscan":true,"bruteforce":true,"newExternalSource":false},
-      "quietHours": {"start":"23:00","end":"07:00"}
-    },
-    "active": [
-      {"id":"alert-20260724-1800-portscan","type":"portscan","source":"203.0.113.9","text":"portscan detectado: 16 portas","evidence":16,"firstSeen":"2026-07-24T18:00:00Z","ttlSeconds":45}
-    ]
-  }
-}
-```
-
-### `POST /api/alerts/config`
-
-#### Request
-
-```json
-{
-  "notifications": {"portscan":true,"bruteforce":true,"newExternalSource":true},
-  "quietHours": {"start":"22:00","end":"08:00"}
-}
-```
-
-#### Response 200
-
-```json
-{"ok":true,"data":{"saved":true}}
-```
-
-#### Errors
-
-| Código | Quando |
-|---|---|
-| 400 | Schema inválido (versão não suportada, tipos errados) |
-
-### `POST /api/view`
-
-Atualiza estado de visualização em `$script:WufwDashboardShared`.
-
-#### Request
-
-```json
-{
-  "window": 120,
-  "paused": false,
-  "dropsOnly": true,
-  "allowsOnly": false,
-  "showNoise": false,
-  "mode": "flows",
-  "filter": "drops port 445 proto tcp"
-}
-```
-
-`mode`: `flows` | `sources` | `destinations` | `ports` | `protocols` | `apps`.
-`filter`: sintaxe CLI sem hífens. Validação client-side + servidor.
-
-#### Response 200
-
-```json
-{"ok":true,"data":{"applied":true}}
-```
-
-### `GET /api/dashboard/health`
-
-Liveness probe.
-
-#### Response 200
-
-```json
-{"ok":true,"data":{"uptimeSeconds":124,"clients":2,"bufferSize":420,"elevated":true}}
-```
+Estado, alertas e preferências de visualização são enviados pelo WebSocket.
+Diagnóstico completo permanece disponível pela CLI (`wufw doctor`) e pela
+ferramenta somente leitura `get_doctor` do Consultor/MCP. Não existem endpoints
+REST duplicados para essas capacidades.
 
 ## Protocolo WebSocket
 
@@ -575,11 +445,14 @@ Informa quais painéis estão visíveis (otimização de payload).
 
 #### `view`
 
-Mesmo payload de `POST /api/view`.
+Atualiza somente o estado de visualização deste cliente WebSocket.
 
 ```json
 {"type":"view","window":120,"paused":false,"dropsOnly":true,"allowsOnly":false,"showNoise":false,"mode":"sources","filter":"drops port 445 proto tcp"}
 ```
+
+`mode`: `flows` | `sources` | `destinations` | `ports` | `protocols` | `apps`.
+`filter`: sintaxe CLI sem hífens. Validação client-side + servidor.
 
 #### `advisor-request`
 

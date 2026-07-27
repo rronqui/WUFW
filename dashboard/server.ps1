@@ -109,6 +109,8 @@ function New-WufwDashboardShared {
         _beaconLast    = $null
         Beacons        = @()
         _histDay      = $null
+        AdvisorJobs    = [hashtable]::Synchronized(@{})
+        AdvisorRequestTimes = [Collections.Generic.List[DateTimeOffset]]::new()
     })
 }
 
@@ -530,6 +532,261 @@ function Send-WufwWsBroadcast {
     }
 }
 
+$script:WufwAdvisorWorkerMaxConcurrent = 2
+$script:WufwAdvisorWorkerMaxPerMinute = 10
+$script:WufwAdvisorWorkerTimeoutSeconds = 65
+$script:WufwAdvisorSnapshotMaxEntries = 5000
+
+function New-WufwAdvisorResponseData {
+    param($Result, [string]$ErrorMessage = $null)
+
+    if ($ErrorMessage) {
+        return [ordered]@{
+            text = "Erro ao processar: $ErrorMessage"
+            commands = @()
+            tables = @()
+            severity = 'error'
+            source = 'expert'
+            fallbackReason = $ErrorMessage.Substring(0, [Math]::Min(200, $ErrorMessage.Length))
+            contextTools = @()
+            contextPrivacy = $null
+        }
+    }
+
+    return [ordered]@{
+        text = $(if ($Result -and -not [string]::IsNullOrWhiteSpace("$($Result.text)")) {
+            "$($Result.text)"
+        } else {
+            'Consultor nao disponivel no momento.'
+        })
+        commands = @($Result.commands | Where-Object {
+            $_ -is [string] -and -not [string]::IsNullOrWhiteSpace("$_")
+        })
+        tables = @($Result.tables | Where-Object { $null -ne $_ })
+        severity = $(if ($Result.severity) { "$($Result.severity)" } else { 'info' })
+        source = $(if ($Result.source) { "$($Result.source)" } else { 'expert' })
+        fallbackReason = $(if ($Result.fallbackReason) {
+            "$($Result.fallbackReason)".Substring(0, [Math]::Min(200, "$($Result.fallbackReason)".Length))
+        } else { $null })
+        contextTools = @($Result.contextTools | Where-Object {
+            "$_" -match '^[a-z][a-z0-9_]{0,63}$'
+        } | Select-Object -First 12)
+        contextPrivacy = $(if ($Result.contextPrivacy) { "$($Result.contextPrivacy)" } else { $null })
+    }
+}
+
+function Get-WufwAdvisorSharedSnapshot {
+    param($Shared)
+
+    $allEntries = @()
+    try { $allEntries = @($Shared.Buffer.ToArray()) } catch { $allEntries = @($Shared.Buffer) }
+    $start = [Math]::Max(0, $allEntries.Count - $script:WufwAdvisorSnapshotMaxEntries)
+    $entries = @()
+    if ($allEntries.Count -gt 0) {
+        $entries = @($allEntries[$start..($allEntries.Count - 1)])
+    }
+    return [ordered]@{
+        source        = "$($Shared.Source)"
+        sourceReason  = "$($Shared.SourceReason)"
+        etwFlags      = $Shared.EtwFlags
+        elevated      = [bool]$Shared.Elevated
+        logAccessible = [bool]$Shared.LogAccessible
+        historyPaused = [bool]$Shared.HistoryPaused
+        blindSpots    = @($Shared.BlindSpots)
+        alerts        = @($Shared.Alerts)
+        beacons       = @($Shared.Beacons)
+        entries       = $entries
+    }
+}
+
+function Start-WufwAdvisorJob {
+    param(
+        [string]$Message,
+        $Shared,
+        [string]$AiEndpoint = $null,
+        [ValidateSet('ws','http')][string]$Transport,
+        [string]$ClientId = $null,
+        $HttpResponse = $null
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Message) -or $Message.Length -gt 4096) {
+        throw [ArgumentException]::new('a pergunta precisa ter entre 1 e 4096 caracteres.')
+    }
+
+    $now = [DateTimeOffset]::UtcNow
+    for ($i = $Shared.AdvisorRequestTimes.Count - 1; $i -ge 0; $i--) {
+        if ($Shared.AdvisorRequestTimes[$i] -lt $now.AddMinutes(-1)) {
+            $Shared.AdvisorRequestTimes.RemoveAt($i)
+        }
+    }
+    $sameClientPending = $false
+    if ($Transport -eq 'ws' -and $ClientId) {
+        $sameClientPending = @($Shared.AdvisorJobs.Values | Where-Object {
+            $_.Transport -eq 'ws' -and $_.ClientId -eq $ClientId
+        }).Count -gt 0
+    }
+    if ($sameClientPending) {
+        return [ordered]@{
+            Started = $false
+            StatusCode = 429
+            Data = New-WufwAdvisorResponseData -ErrorMessage 'já existe uma consulta em andamento neste cliente.'
+        }
+    }
+    if ($Shared.AdvisorJobs.Count -ge $script:WufwAdvisorWorkerMaxConcurrent) {
+        return [ordered]@{
+            Started = $false
+            StatusCode = 429
+            Data = New-WufwAdvisorResponseData -ErrorMessage 'limite de consultas simultâneas atingido; aguarde uma resposta.'
+        }
+    }
+    if ($Shared.AdvisorRequestTimes.Count -ge $script:WufwAdvisorWorkerMaxPerMinute) {
+        return [ordered]@{
+            Started = $false
+            StatusCode = 429
+            Data = New-WufwAdvisorResponseData -ErrorMessage 'limite de 10 consultas por minuto atingido.'
+        }
+    }
+
+    $requestData = [ordered]@{
+        message = $Message
+        aiEndpoint = $AiEndpoint
+        offline = $false
+        shared = Get-WufwAdvisorSharedSnapshot -Shared $Shared
+    }
+    $payload = ConvertTo-Json -InputObject $requestData -Depth 30 -Compress
+    if ([Text.Encoding]::UTF8.GetByteCount($payload) -gt (8 * 1024 * 1024)) {
+        throw [IO.InvalidDataException]::new('contexto do consultor excede o limite interno de 8 MiB.')
+    }
+
+    $pwshPath = [Environment]::ProcessPath
+    if ([string]::IsNullOrWhiteSpace($pwshPath)) {
+        $pwshPath = (Get-Process -Id $PID).Path
+    }
+    $startInfo = [Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $pwshPath
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardInput = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $utf8NoBom = [Text.UTF8Encoding]::new($false)
+    $startInfo.StandardInputEncoding = $utf8NoBom
+    $startInfo.StandardOutputEncoding = $utf8NoBom
+    $startInfo.StandardErrorEncoding = $utf8NoBom
+    [void]$startInfo.ArgumentList.Add('-NoLogo')
+    [void]$startInfo.ArgumentList.Add('-NoProfile')
+    [void]$startInfo.ArgumentList.Add('-ExecutionPolicy')
+    [void]$startInfo.ArgumentList.Add('Bypass')
+    [void]$startInfo.ArgumentList.Add('-File')
+    [void]$startInfo.ArgumentList.Add($script:ScriptPath)
+    [void]$startInfo.ArgumentList.Add('internal')
+    [void]$startInfo.ArgumentList.Add('advisor-worker')
+
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    try {
+        if (-not $process.Start()) { throw 'não foi possível iniciar o processo do consultor.' }
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.Write($payload)
+        $process.StandardInput.Close()
+
+        $jobId = [guid]::NewGuid().ToString('N')
+        $Shared.AdvisorJobs[$jobId] = [ordered]@{
+            Id = $jobId
+            Process = $process
+            StdoutTask = $stdoutTask
+            StderrTask = $stderrTask
+            StartedAt = $now
+            Transport = $Transport
+            ClientId = $ClientId
+            Response = $HttpResponse
+        }
+        [void]$Shared.AdvisorRequestTimes.Add($now)
+        return [ordered]@{ Started = $true; Id = $jobId }
+    }
+    catch {
+        try {
+            if (-not $process.HasExited) { $process.Kill($true) }
+        } catch { }
+        try { $process.Dispose() } catch { }
+        throw
+    }
+}
+
+function Complete-WufwAdvisorJobs {
+    param($Shared)
+
+    foreach ($job in @($Shared.AdvisorJobs.Values)) {
+        $timedOut = (([DateTimeOffset]::UtcNow - [DateTimeOffset]$job.StartedAt).TotalSeconds -gt
+            $script:WufwAdvisorWorkerTimeoutSeconds)
+        $finished = $false
+        try { $finished = $job.Process.HasExited } catch { $finished = $true }
+        if (-not $finished -and -not $timedOut) { continue }
+
+        $data = $null
+        try {
+            if ($timedOut) {
+                try { $job.Process.Kill($true) } catch { }
+                throw [TimeoutException]::new("tempo total do consultor excedeu $($script:WufwAdvisorWorkerTimeoutSeconds)s.")
+            }
+            $stdout = $job.StdoutTask.GetAwaiter().GetResult()
+            $stderr = $job.StderrTask.GetAwaiter().GetResult()
+            if ([string]::IsNullOrWhiteSpace($stdout)) {
+                throw "processo do consultor não retornou JSON$(if ($stderr) { ": $stderr" } else { '.' })"
+            }
+            $worker = $stdout | ConvertFrom-Json -Depth 40 -ErrorAction Stop
+            if (-not $worker.ok) {
+                throw $(if ($worker.error) { "$($worker.error)" } else { 'falha interna do consultor.' })
+            }
+            $data = New-WufwAdvisorResponseData -Result $worker.result
+        }
+        catch {
+            $data = New-WufwAdvisorResponseData -ErrorMessage "$($_.Exception.Message)"
+        }
+
+        try {
+            if ($job.Transport -eq 'ws') {
+                $client = $Shared.Clients[$job.ClientId]
+                if ($client) {
+                    $message = [ordered]@{
+                        type = 'advisor-response'
+                        ts   = ([DateTimeOffset]::UtcNow.ToString('o'))
+                        data = $data
+                    }
+                    Send-WufwWsMessage $client ($message | ConvertTo-Json -Depth 8 -Compress)
+                }
+            }
+            elseif ($job.Response) {
+                Send-WufwJsonResponse $job.Response ($data | ConvertTo-Json -Depth 8 -Compress)
+                try { $job.Response.OutputStream.Close() } catch { }
+            }
+        }
+        catch { }
+        finally {
+            if ($job.Transport -eq 'http' -and $job.Response) {
+                try { $job.Response.OutputStream.Close() } catch { }
+            }
+            try { $job.Process.Dispose() } catch { }
+            [void]$Shared.AdvisorJobs.Remove($job.Id)
+        }
+    }
+}
+
+function Stop-WufwAdvisorJobs {
+    param($Shared)
+    foreach ($job in @($Shared.AdvisorJobs.Values)) {
+        try {
+            if (-not $job.Process.HasExited) { $job.Process.Kill($true) }
+        } catch { }
+        try {
+            if ($job.Response) { $job.Response.OutputStream.Close() }
+        } catch { }
+        try { $job.Process.Dispose() } catch { }
+    }
+    $Shared.AdvisorJobs.Clear()
+}
+
 function Invoke-WufwWsHandleMessage {
     <#
     .SYNOPSIS
@@ -661,53 +918,27 @@ function Invoke-WufwWsHandleMessage {
                 Send-WufwWsMessage $Client ($detail | ConvertTo-Json -Depth 6 -Compress)
             }
             'advisor-request' {
-                $responseText = 'Consultor nao disponivel no momento.'
-                $commands = @()
-                $tables = @()
-                $severity = 'info'
-                $advisorSource = 'expert'
-                $fallbackReason = $null
-                $contextTools = @()
-                $contextPrivacy = $null
                 try {
                     $advisorMessage = "$($msg.message)"
-                    if ([string]::IsNullOrWhiteSpace($advisorMessage) -or $advisorMessage.Length -gt 4096) {
-                        throw [ArgumentException]::new('a pergunta precisa ter entre 1 e 4096 caracteres.')
-                    }
-                    if (Get-Command -Name 'Invoke-WufwAdvisor' -ErrorAction SilentlyContinue) {
-                        $result = Invoke-WufwAdvisor -Message $advisorMessage -AiEndpoint $AiEndpoint -ContextShared $Shared
-                        if ($result) {
-                            $responseText = "$($result.text)"
-                            $commands = @($result.commands | Where-Object { $_ -is [string] -and -not [string]::IsNullOrWhiteSpace("$_") })
-                            $tables = @($result.tables | Where-Object { $null -ne $_ })
-                            $severity = "$($result.severity)"
-                            $advisorSource = "$($result.source)"
-                            if ($result.fallbackReason) {
-                                $fallbackReason = "$($result.fallbackReason)".Substring(0, [Math]::Min(200, "$($result.fallbackReason)".Length))
-                            }
-                            $contextTools = @($result.contextTools | Where-Object { "$_" -match '^[a-z][a-z0-9_]{0,63}$' } | Select-Object -First 12)
-                            if ($result.contextPrivacy) { $contextPrivacy = "$($result.contextPrivacy)" }
+                    $started = Start-WufwAdvisorJob -Message $advisorMessage -Shared $Shared `
+                        -AiEndpoint $AiEndpoint -Transport ws -ClientId "$($Client.Id)"
+                    if (-not $started.Started) {
+                        $advMsg = [ordered]@{
+                            type = 'advisor-response'
+                            ts   = ([DateTimeOffset]::UtcNow.ToString('o'))
+                            data = $started.Data
                         }
-                    }
-                } catch {
-                    $responseText = "Erro ao processar: $($_.Exception.Message)"
-                    $severity = 'error'
-                }
-                $advMsg = [ordered]@{
-                    type = 'advisor-response'
-                    ts   = ([DateTimeOffset]::UtcNow.ToString('o'))
-                    data = [ordered]@{
-                        text     = $responseText
-                        commands = $commands
-                        tables   = $tables
-                        severity = $severity
-                        source   = $advisorSource
-                        fallbackReason = $fallbackReason
-                        contextTools = $contextTools
-                        contextPrivacy = $contextPrivacy
+                        Send-WufwWsMessage $Client ($advMsg | ConvertTo-Json -Depth 8 -Compress)
                     }
                 }
-                Send-WufwWsMessage $Client ($advMsg | ConvertTo-Json -Depth 6 -Compress)
+                catch {
+                    $advMsg = [ordered]@{
+                        type = 'advisor-response'
+                        ts   = ([DateTimeOffset]::UtcNow.ToString('o'))
+                        data = New-WufwAdvisorResponseData -ErrorMessage "$($_.Exception.Message)"
+                    }
+                    Send-WufwWsMessage $Client ($advMsg | ConvertTo-Json -Depth 8 -Compress)
+                }
             }
         }
     }
@@ -723,7 +954,16 @@ function Invoke-WufwWsHandleMessage {
 function Test-WufwDashboardRequestOrigin {
     param($Request)
     $origin = $null
+    $fetchSite = $null
     try { $origin = "$($Request.Headers['Origin'])" } catch { $origin = $null }
+    try { $fetchSite = "$($Request.Headers['Sec-Fetch-Site'])" } catch { $fetchSite = $null }
+    # Elementos como <img src="/api/..."> não precisam enviar Origin, mas os
+    # browsers modernos identificam a navegação iniciada por outro site. Isso
+    # impede que uma página externa use GETs caros do serviço local como CSRF.
+    if (-not [string]::IsNullOrWhiteSpace($fetchSite) -and
+        $fetchSite -notin @('same-origin', 'none')) {
+        return $false
+    }
     # Clientes não-browser não enviam Origin. Browsers enviam; nesse caso a
     # origem precisa ser exatamente a interface local que hospeda o painel.
     if ([string]::IsNullOrWhiteSpace($origin)) { return $true }
@@ -757,6 +997,7 @@ function Invoke-WufwDashboardRoute {
     $path     = $request.Url.AbsolutePath.ToLowerInvariant()
     $method   = $request.HttpMethod.ToUpperInvariant()
     $wsAccepted = $false
+    $responseDeferred = $false
 
     # Apply security headers to every response
     $secHeaders = Get-WufwSecurityHeaders
@@ -900,7 +1141,7 @@ function Invoke-WufwDashboardRoute {
         # --- REST API ---
         if ($path.StartsWith('/api/')) {
             $response.ContentType = 'application/json; charset=utf-8'
-            if ($method -notin @('GET', 'HEAD') -and -not (Test-WufwDashboardRequestOrigin $request)) {
+            if (-not (Test-WufwDashboardRequestOrigin $request)) {
                 $response.StatusCode = 403
                 $body = [Text.Encoding]::UTF8.GetBytes('{"error":"origin nao permitida"}')
                 $response.ContentLength64 = $body.Length
@@ -908,33 +1149,7 @@ function Invoke-WufwDashboardRoute {
                 return
             }
 
-            if ($path -eq '/api/status') {
-                if ($method -ne 'GET') { $response.StatusCode = 405; return }
-                $state = $null; $drift = $null
-                try { $state = Get-WufwState } catch { }
-                try {
-                    if (-not (Test-WufwAdmin)) {
-                        $drift = $null
-                    }
-                    elseif ($state -and (Get-Command -Name 'Test-WufwDrift' -ErrorAction SilentlyContinue)) {
-                        $drift = [bool](Test-WufwDrift -State $state)
-                    }
-                } catch { $drift = $null }
-                $body = [ordered]@{
-                    active   = if ($state) { [bool]$state.enabled } else { $false }
-                    defaults = if ($state) { $state.defaults } else { @{} }
-                    logging  = if ($state) { "$($state.logging)" } else { 'unknown' }
-                    drift    = $drift
-                    generation = if ($state) { [int]$state.generation } else { 0 }
-                    elevated = [bool]$Shared.Elevated
-                    logAccessible = [bool]$Shared.LogAccessible
-                    source = "$($Shared.Source)"
-                    sourceReason = "$($Shared.SourceReason)"
-                    etwFlags = $Shared.EtwFlags
-                }
-                Send-WufwJsonResponse $response ($body | ConvertTo-Json -Depth 8 -Compress)
-            }
-            elseif ($path -eq '/api/rules') {
+            if ($path -eq '/api/rules') {
                 if ($method -ne 'GET') { $response.StatusCode = 405; return }
                 $state = Get-WufwState
                 $rules = @()
@@ -966,31 +1181,6 @@ function Invoke-WufwDashboardRoute {
                 # -InputObject: o pipeline desenrola o array e emitiria '' para 0
                 # regras e um objeto solto para 1. O contrato do frontend é array.
                 Send-WufwJsonResponse $response (ConvertTo-Json -InputObject @($rules) -Depth 8 -Compress)
-            }
-            elseif ($path -eq '/api/doctor') {
-                if ($method -ne 'GET') { $response.StatusCode = 405; return }
-                # Invoke-WufwDoctor é um comando de CLI: escreve o relatório no
-                # console, arma RequestedExitCode=3 quando há erro e empilha
-                # avisos globais. Nada disso pode vazar de um request HTTP para
-                # o processo do dashboard (o exit code sobreviveria ao Ctrl+C).
-                $oldResult   = $script:ResultData
-                $oldExitCode = $script:RequestedExitCode
-                $oldQuiet    = $script:Opt.Quiet
-                $oldWarnings = @($script:Warnings.ToArray())
-                $data = $null
-                try {
-                    $script:Opt.Quiet = $true
-                    Invoke-WufwDoctor
-                    $data = $script:ResultData
-                }
-                finally {
-                    $script:ResultData        = $oldResult
-                    $script:RequestedExitCode = $oldExitCode
-                    $script:Opt.Quiet         = $oldQuiet
-                    $script:Warnings.Clear()
-                    foreach ($w in $oldWarnings) { [void]$script:Warnings.Add($w) }
-                }
-                Send-WufwJsonResponse $response ($data | ConvertTo-Json -Depth 10 -Compress)
             }
             elseif ($path -eq '/api/exposure') {
                 if ($method -ne 'GET') { $response.StatusCode = 405; return }
@@ -1254,66 +1444,17 @@ function Invoke-WufwDashboardRoute {
                 $bodyRaw = Read-WufwRequestBody $request
                 $bodyObj = $bodyRaw | ConvertFrom-Json
                 $userMsg = "$($bodyObj.message)"
-                if ([string]::IsNullOrWhiteSpace($userMsg) -or $userMsg.Length -gt 4096) {
-                    throw [ArgumentException]::new('a pergunta precisa ter entre 1 e 4096 caracteres.')
+                $started = Start-WufwAdvisorJob -Message $userMsg -Shared $Shared `
+                    -AiEndpoint $AiEndpoint -Transport http -HttpResponse $response
+                if (-not $started.Started) {
+                    $response.StatusCode = [int]$started.StatusCode
+                    Send-WufwJsonResponse $response ($started.Data | ConvertTo-Json -Depth 8 -Compress)
                 }
-                $responseText = 'Consultor nao disponivel.'
-                $commands = @()
-                $tables = @()
-                $severity = 'info'
-                $advisorSource = 'expert'
-                $fallbackReason = $null
-                $contextTools = @()
-                $contextPrivacy = $null
-                try {
-                    if (Get-Command -Name 'Invoke-WufwAdvisor' -ErrorAction SilentlyContinue) {
-                        $result = Invoke-WufwAdvisor -Message $userMsg -AiEndpoint $AiEndpoint -ContextShared $Shared
-                        if ($result) {
-                            $responseText = "$($result.text)"
-                            $commands = @($result.commands | Where-Object { $_ -is [string] -and -not [string]::IsNullOrWhiteSpace("$_") })
-                            $tables = @($result.tables | Where-Object { $null -ne $_ })
-                            $severity = "$($result.severity)"
-                            $advisorSource = "$($result.source)"
-                            if ($result.fallbackReason) {
-                                $fallbackReason = "$($result.fallbackReason)".Substring(0, [Math]::Min(200, "$($result.fallbackReason)".Length))
-                            }
-                            $contextTools = @($result.contextTools | Where-Object { "$_" -match '^[a-z][a-z0-9_]{0,63}$' } | Select-Object -First 12)
-                            if ($result.contextPrivacy) { $contextPrivacy = "$($result.contextPrivacy)" }
-                        }
-                    }
-                } catch {
-                    $responseText = "Erro: $($_.Exception.Message)"
-                    $severity = 'error'
+                else {
+                    # A conexão HTTP permanece aberta, mas o loop atende outros
+                    # requests; Complete-WufwAdvisorJobs escreve a resposta.
+                    $responseDeferred = $true
                 }
-                $advResult = [ordered]@{
-                    text     = $responseText
-                    commands = $commands
-                    tables   = $tables
-                    severity = $severity
-                    source   = $advisorSource
-                    fallbackReason = $fallbackReason
-                    contextTools = $contextTools
-                    contextPrivacy = $contextPrivacy
-                }
-                Send-WufwJsonResponse $response ($advResult | ConvertTo-Json -Depth 6 -Compress)
-            }
-            elseif ($path -eq '/api/alerts') {
-                if ($method -ne 'GET') { $response.StatusCode = 405; return }
-                $alertCfg = $null
-                try {
-                    if (Get-Command -Name 'Get-WufwAlertConfig' -ErrorAction SilentlyContinue) {
-                        $alertCfg = Get-WufwAlertConfig
-                    }
-                } catch { }
-                Send-WufwJsonResponse $response ($alertCfg | ConvertTo-Json -Depth 6 -Compress)
-            }
-            elseif ($path -eq '/api/view') {
-                if ($method -ne 'POST') { $response.StatusCode = 405; return }
-                $bodyRaw = Read-WufwRequestBody $request
-                $bodyObj = $bodyRaw | ConvertFrom-Json
-                Set-WufwDashboardViewState -Target $Shared -InputObject $bodyObj
-                $ok = [ordered]@{ ok = $true; window = $Shared.Window; paused = $Shared.Paused; mode = $Shared.Mode }
-                Send-WufwJsonResponse $response ($ok | ConvertTo-Json -Compress)
             }
             else {
                 $response.StatusCode = 404
@@ -1359,7 +1500,7 @@ function Invoke-WufwDashboardRoute {
     finally {
         # Após AcceptWebSocketAsync o response HTTP é transferido ao socket WS;
         # fechar OutputStream aqui derruba o handshake recém-aceito.
-        if (-not $wsAccepted) {
+        if (-not $wsAccepted -and -not $responseDeferred) {
             try { $response.OutputStream.Close() } catch { }
         }
     }
@@ -1994,6 +2135,9 @@ function Start-WufwDashboard {
                 $ctxTask = $null
             }
 
+            # Finaliza workers do consultor sem bloquear HTTP, WS ou coletor.
+            try { Complete-WufwAdvisorJobs -Shared $shared } catch { }
+
             # Poll WebSocket receives (nao bloqueia o loop HTTP)
             try { Receive-WufwWsClients -Shared $shared -AiEndpoint $AiEndpoint } catch { }
 
@@ -2015,6 +2159,7 @@ function Start-WufwDashboard {
 
         try { $listener.Stop() } catch { }
         try { $listener.Close() } catch { }
+        try { Stop-WufwAdvisorJobs -Shared $shared } catch { }
 
         foreach ($client in @($shared.Clients.Values)) {
              $cts = $null

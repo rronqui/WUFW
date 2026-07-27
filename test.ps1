@@ -749,13 +749,64 @@ try {
         ($advisor -match 'Get-WufwAdvisorOpenAiTools') -and
         ($advisor -match 'orçamento total de 50s excedido') -and
         ($advisor -match 'ESCOPO OBRIGATORIO') -and
-        ($server -match 'fallbackReason\s*=\s*\$fallbackReason') -and
-        ($server -match 'contextTools\s*=\s*\$contextTools') -and
+        ($server -match 'function New-WufwAdvisorResponseData') -and
+        ($server -match 'fallbackReason\s*=\s*\$\(if \(\$Result\.fallbackReason\)') -and
+        ($server -match 'contextTools\s*=\s*@\(\$Result\.contextTools') -and
         ($client -match 'fallbackReason: .*fallbackReason') -and
         ($client -match 'contextTools: Array\.isArray') -and
         ($markup -match 'análise offline.*fallbackReason') -and
         ($markup -match "source === 'scope'.*fora do escopo") -and
-        ($markup -match 'Dados consultados')
+        ($markup -match 'Array\.isArray\(msg\.contextTools\) \? \(''Dados consultados:')
+    }
+    Test-Check 'consultor do dashboard não executa no loop HTTP ou WS' {
+        $srv = Join-Path (Split-Path -Parent $main) 'dashboard/server.ps1'
+        if (-not (Test-Path -LiteralPath $srv)) { return $false }
+        $server = Get-Content -LiteralPath $srv -Raw
+        ($server -match 'function Start-WufwAdvisorJob') -and
+        ($server -match 'RedirectStandardInput\s*=\s*\$true') -and
+        ($server -match 'function Complete-WufwAdvisorJobs') -and
+        ($server -match 'Complete-WufwAdvisorJobs -Shared \$shared') -and
+        ($server -match '\$responseDeferred\s*=\s*\$true') -and
+        ($server -notmatch 'Invoke-WufwAdvisor\s+-Message')
+    }
+    Test-Check 'worker do consultor usa JSON limpo e funciona offline' {
+        $request = [ordered]@{
+            message='Qual o status do firewall?'
+            offline=$true
+            shared=[ordered]@{
+                source='file';sourceReason='teste';etwFlags=$null;elevated=$false
+                logAccessible=$false;historyPaused=$false;blindSpots=@()
+                alerts=@();beacons=@();entries=@()
+            }
+        } | ConvertTo-Json -Depth 8 -Compress
+        $raw = @($request | & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass `
+            -File $main internal advisor-worker 2>&1)
+        $exit = $LASTEXITCODE
+        $obj = "$($raw[0])" | ConvertFrom-Json -Depth 20
+        $exit -eq 0 -and $raw.Count -eq 1 -and $obj.ok -and
+        "$($obj.result.source)" -eq 'expert' -and "$($obj.result.text)".Length -gt 0
+    }
+    Test-Check 'superfície REST órfã foi removida e API restante está documentada' {
+        $srv = Join-Path (Split-Path -Parent $main) 'dashboard/server.ps1'
+        $reference = Join-Path (Split-Path -Parent $main) 'REFERENCE.md'
+        if (-not (Test-Path -LiteralPath $srv) -or -not (Test-Path -LiteralPath $reference)) { return $false }
+        $server = Get-Content -LiteralPath $srv -Raw
+        $docs = Get-Content -LiteralPath $reference -Raw
+        $removed = @('/api/view','/api/doctor','/api/status','/api/alerts')
+        $documentedMissing = @(
+            '/api/rules','/api/audit','/api/exposure','/api/resolve','/api/logs',
+            '/api/history','/api/posture','/api/advisor/config','/api/advisor/chat'
+        ) | Where-Object { -not $docs.Contains("$_") }
+        -not @($removed | Where-Object { $server.Contains($_) }).Count -and
+        @($documentedMissing).Count -eq 0
+    }
+    Test-Check 'proteção de origem cobre também GETs da API' {
+        $srv = Join-Path (Split-Path -Parent $main) 'dashboard/server.ps1'
+        if (-not (Test-Path -LiteralPath $srv)) { return $false }
+        $server = Get-Content -LiteralPath $srv -Raw
+        ($server -match 'if \(-not \(Test-WufwDashboardRequestOrigin \$request\)\)') -and
+        ($server -notmatch '\$method -notin @\(''GET'', ''HEAD''\)') -and
+        ($server -match "Sec-Fetch-Site") -and ($server -match "'same-origin', 'none'")
     }
     Test-Check 'consultor renderiza Markdown estruturado sem inserir HTML bruto' {
         $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'

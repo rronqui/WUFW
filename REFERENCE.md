@@ -145,6 +145,33 @@ OpenAI de ferramentas recebem um contexto determinístico equivalente antes da
 resposta. Endpoints públicos precisam usar HTTPS; HTTP é aceito apenas em
 loopback ou em endereços privados locais.
 
+No Dashboard, a consulta inteira roda em processo filho e é recolhida de forma
+assíncrona pelo loop principal. O painel, seus WebSockets e o coletor continuam
+responsivos durante os timeouts. O servidor limita a duas consultas simultâneas
+e dez por minuto e encerra workers que excedam 65 segundos.
+
+### API interna do Dashboard
+
+Esta API serve ao frontend e não constitui contrato público estável.
+
+| Método | Caminho |
+|---|---|
+| `GET` | `/api/rules` |
+| `GET` | `/api/audit` |
+| `GET` | `/api/exposure` |
+| `GET` | `/api/resolve?ips=...` |
+| `GET` | `/api/logs?...` |
+| `GET` | `/api/history?range=24h\|7d\|30d` |
+| `GET` | `/api/posture?range=24h\|7d\|30d` |
+| `GET` | `/api/advisor/config` |
+| `POST` | `/api/advisor/chat` |
+| `GET` upgrade | `/ws` |
+
+Estado, alertas e preferências de visualização são contratos WebSocket. Não há
+rotas REST duplicadas para eles. Toda rota `/api/*`, inclusive GET, valida
+`Origin` quando presente e recusa `Sec-Fetch-Site` diferente de `same-origin`
+ou `none`.
+
 ## Regras
 
 ### Gramática
