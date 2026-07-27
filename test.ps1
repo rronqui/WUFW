@@ -676,6 +676,28 @@ try {
                     ($server -match "contains '--app'(?s:.*?)tokens\.Add\('--source'\)")
         $cliente -and $servidor
     }
+    Test-Check 'consultor informa fallback e tolera provedor lento' {
+        $adv = Join-Path (Split-Path -Parent $main) 'dashboard/advisor.ps1'
+        $srv = Join-Path (Split-Path -Parent $main) 'dashboard/server.ps1'
+        $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'
+        $html = Join-Path (Split-Path -Parent $main) 'dashboard/public/index.html'
+        if (@(@($adv,$srv,$js,$html) | Where-Object { -not (Test-Path -LiteralPath $_) }).Count) { return $false }
+        $advisor = Get-Content -LiteralPath $adv -Raw
+        $server = Get-Content -LiteralPath $srv -Raw
+        $client = Get-Content -LiteralPath $js -Raw
+        $markup = Get-Content -LiteralPath $html -Raw
+        ($advisor -match '-TimeoutSec 30') -and
+        ($advisor -match "fallbackReason") -and
+        ($advisor -match "tempo limite de 30s excedido") -and
+        ($advisor -match 'enable_thinking.+\$true') -and
+        ($advisor -match "thinking_budget.+256") -and
+        ($advisor -match 'function Test-WufwAdvisorScope') -and
+        ($advisor -match 'ESCOPO OBRIGATORIO') -and
+        ($server -match 'fallbackReason\s*=\s*\$fallbackReason') -and
+        ($client -match 'fallbackReason: .*fallbackReason') -and
+        ($markup -match 'análise offline.*fallbackReason') -and
+        ($markup -match "source === 'scope'.*fora do escopo")
+    }
     Test-Check 'rotulo de fluxo coloca IPv6 entre colchetes' {
         # "2001:4860:4860::8888:443" é um endereço IPv6 válido por si só: colado
         # sem colchetes não dá para saber onde termina o host e começa a porta.

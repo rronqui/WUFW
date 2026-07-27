@@ -1027,7 +1027,11 @@
                       </template>
                     </div>
                   </template>
-                  <span class="chat-source" x-show="msg.source" x-text="msg.source === 'expert' ? '(análise offline)' : msg.source === 'llm' ? '(IA)' : ''"></span>
+                  <span class="chat-source" x-show="msg.source"
+                        x-text="msg.source === 'expert'
+                          ? ('(análise offline' + (msg.fallbackReason ? ' — ' + msg.fallbackReason : '') + ')')
+                          : msg.source === 'llm' ? '(IA)'
+                          : msg.source === 'scope' ? '(fora do escopo)' : ''"></span>
                 </div>
               </template>
               <div x-show="advisorLoading" class="chat-bubble chat-assistant">

@@ -605,7 +605,8 @@ function wsDispatch(msg) {
           commands: advisorCommands(msg.data.commands),
           tables: advisorTables(msg.data.tables),
           severity: msg.data.severity || 'info',
-          source: msg.data.source || 'expert'
+          source: msg.data.source || 'expert',
+          fallbackReason: msg.data.fallbackReason || null
         });
       }
       break;
@@ -1071,7 +1072,7 @@ function wufwApp() {
         }).then(r => r.json()).then(json => {
           a.loading = false;
           const dd = json.data || json;
-          a.messages.push({ role: 'assistant', text: dd.text || '', commands: advisorCommands(dd.commands), tables: advisorTables(dd.tables), severity: dd.severity || 'info', source: dd.source || 'expert' });
+          a.messages.push({ role: 'assistant', text: dd.text || '', commands: advisorCommands(dd.commands), tables: advisorTables(dd.tables), severity: dd.severity || 'info', source: dd.source || 'expert', fallbackReason: dd.fallbackReason || null });
         }).catch(() => { a.loading = false; });
       }
       Alpine.store('traffic').detailOpen = false;
@@ -1612,7 +1613,8 @@ function wufwAdvisorPanel() {
               commands: advisorCommands(d.commands),
               tables: advisorTables(d.tables),
               severity: d.severity || 'info',
-              source: d.source || 'expert'
+              source: d.source || 'expert',
+              fallbackReason: d.fallbackReason || null
             });
           }
         } catch (e) {

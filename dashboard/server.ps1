@@ -666,6 +666,7 @@ function Invoke-WufwWsHandleMessage {
                 $tables = @()
                 $severity = 'info'
                 $advisorSource = 'expert'
+                $fallbackReason = $null
                 try {
                     $advisorMessage = "$($msg.message)"
                     if ([string]::IsNullOrWhiteSpace($advisorMessage) -or $advisorMessage.Length -gt 4096) {
@@ -679,6 +680,9 @@ function Invoke-WufwWsHandleMessage {
                             $tables = @($result.tables | Where-Object { $null -ne $_ })
                             $severity = "$($result.severity)"
                             $advisorSource = "$($result.source)"
+                            if ($result.fallbackReason) {
+                                $fallbackReason = "$($result.fallbackReason)".Substring(0, [Math]::Min(200, "$($result.fallbackReason)".Length))
+                            }
                         }
                     }
                 } catch {
@@ -694,6 +698,7 @@ function Invoke-WufwWsHandleMessage {
                         tables   = $tables
                         severity = $severity
                         source   = $advisorSource
+                        fallbackReason = $fallbackReason
                     }
                 }
                 Send-WufwWsMessage $Client ($advMsg | ConvertTo-Json -Depth 6 -Compress)
@@ -1224,6 +1229,7 @@ function Invoke-WufwDashboardRoute {
                 $tables = @()
                 $severity = 'info'
                 $advisorSource = 'expert'
+                $fallbackReason = $null
                 try {
                     if (Get-Command -Name 'Invoke-WufwAdvisor' -ErrorAction SilentlyContinue) {
                         $result = Invoke-WufwAdvisor -Message $userMsg -AiEndpoint $AiEndpoint
@@ -1233,6 +1239,9 @@ function Invoke-WufwDashboardRoute {
                             $tables = @($result.tables | Where-Object { $null -ne $_ })
                             $severity = "$($result.severity)"
                             $advisorSource = "$($result.source)"
+                            if ($result.fallbackReason) {
+                                $fallbackReason = "$($result.fallbackReason)".Substring(0, [Math]::Min(200, "$($result.fallbackReason)".Length))
+                            }
                         }
                     }
                 } catch {
@@ -1245,6 +1254,7 @@ function Invoke-WufwDashboardRoute {
                     tables   = $tables
                     severity = $severity
                     source   = $advisorSource
+                    fallbackReason = $fallbackReason
                 }
                 Send-WufwJsonResponse $response ($advResult | ConvertTo-Json -Depth 6 -Compress)
             }
