@@ -384,6 +384,7 @@ function Add-WufwWsClient {
             ShowNoise     = [bool]$Shared.ShowNoise
             RuntimeFilter = $null
             Mode           = "$($Shared.Mode)"
+            Source         = "$($Shared.Source)"
         }
         # Receive assíncrono: o loop principal do servidor faz o poll.
         $client.RecvTask = $socket.ReceiveAsync(
@@ -674,8 +675,8 @@ function Invoke-WufwWsHandleMessage {
                         $result = Invoke-WufwAdvisor -Message $advisorMessage -AiEndpoint $AiEndpoint
                         if ($result) {
                             $responseText = "$($result.text)"
-                            $commands = @($result.commands)
-                            $tables = @($result.tables)
+                            $commands = @($result.commands | Where-Object { $_ -is [string] -and -not [string]::IsNullOrWhiteSpace("$_") })
+                            $tables = @($result.tables | Where-Object { $null -ne $_ })
                             $severity = "$($result.severity)"
                             $advisorSource = "$($result.source)"
                         }
@@ -1228,8 +1229,8 @@ function Invoke-WufwDashboardRoute {
                         $result = Invoke-WufwAdvisor -Message $userMsg -AiEndpoint $AiEndpoint
                         if ($result) {
                             $responseText = "$($result.text)"
-                            $commands = @($result.commands)
-                            $tables = @($result.tables)
+                            $commands = @($result.commands | Where-Object { $_ -is [string] -and -not [string]::IsNullOrWhiteSpace("$_") })
+                            $tables = @($result.tables | Where-Object { $null -ne $_ })
                             $severity = "$($result.severity)"
                             $advisorSource = "$($result.source)"
                         }
@@ -1485,6 +1486,13 @@ function Get-WufwDashboardVisibleEntries {
                 $i++
             }
             if ($tokens.Count -gt 0) {
+                # ConvertFrom-WufwLogFilterArgs recusa --app sem a fonte ETW.
+                # A fonte é uma propriedade da captura, não um campo digitado
+                # pelo usuário; inclua-a no contrato interno ao detalhar Apps.
+                if (@($tokens) -contains '--app') {
+                    [void]$tokens.Add('--source')
+                    [void]$tokens.Add($(if ($View.Source) { "$($View.Source)" } else { 'file' }))
+                }
                 $runtime = ConvertFrom-WufwLogFilterArgs @($tokens.ToArray())
                 $visible = @($visible | Where-Object { Test-WufwLogFilter $_ $runtime })
             }

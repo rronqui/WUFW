@@ -175,16 +175,16 @@
       <!-- ==================== VISÃO GERAL ====================
            A tela que responde "está tudo bem agora?" sem rolagem. -->
       <section x-show="view === 'overview'" x-cloak aria-label="Visão geral">
-        <div class="kpi-row" x-data="wufwTrafficPanel()" role="group" aria-label="Indicadores de tráfego">
-          <button class="kpi" @click="$store.traffic.dropsOnly = false; $store.traffic.allowsOnly = false; sendView()">
+        <div class="kpi-row" x-data="wufwTrafficPanel({ syncMode: false })" role="group" aria-label="Indicadores de tráfego">
+          <button class="kpi" @click="$store.traffic.dropsOnly = false; $store.traffic.allowsOnly = false; sendView(); setView('traffic')">
             <span class="kpi-value" x-text="$store.traffic.summary?.total ?? 0"></span>
             <span class="kpi-label">Eventos na janela</span>
           </button>
-          <button class="kpi kpi-allow" @click="$store.traffic.allowsOnly = !$store.traffic.allowsOnly; $store.traffic.dropsOnly = false; sendView()">
+          <button class="kpi kpi-allow" @click="$store.traffic.allowsOnly = true; $store.traffic.dropsOnly = false; sendView(); setView('traffic')">
             <span class="kpi-value" x-text="$store.traffic.summary?.allow ?? 0"></span>
             <span class="kpi-label">Permitidos</span>
           </button>
-          <button class="kpi kpi-drop" @click="$store.traffic.dropsOnly = !$store.traffic.dropsOnly; $store.traffic.allowsOnly = false; sendView()">
+          <button class="kpi kpi-drop" @click="$store.traffic.dropsOnly = true; $store.traffic.allowsOnly = false; sendView(); setView('traffic')">
             <span class="kpi-value" x-text="$store.traffic.summary?.drop ?? 0"></span>
             <span class="kpi-label">Bloqueados</span>
           </button>
@@ -297,7 +297,7 @@
           </div>
         </div>
 
-        <div class="card" x-data="wufwTrafficPanel()">
+        <div class="card" x-data="wufwTrafficPanel({ syncMode: false })">
           <div class="card-header">
             <h2>Principais fluxos</h2>
             <div class="card-controls">
@@ -443,7 +443,9 @@
                           <td class="cell-drop" x-text="row.dropped ?? row.drop ?? 0"></td>
                           <td class="cell-actions">
                             <button class="row-detail-btn" @click.stop="openDetail(row)"
-                                    :aria-label="'Ver detalhe de ' + rowLabel(row)" title="Ver detalhe do fluxo">Detalhe</button>
+                                    :aria-label="(mode === 'flows' ? 'Ver detalhe de ' : 'Filtrar por ') + rowLabel(row)"
+                                    :title="mode === 'flows' ? 'Ver detalhe do fluxo' : 'Ver fluxos desta dimensão'"
+                                    x-text="mode === 'flows' ? 'Detalhe' : 'Filtrar'"></button>
                           </td>
                         </tr>
                       </template>
@@ -696,8 +698,8 @@
           </div>
           <div class="card-body">
             <div class="log-filters">
-              <label class="toggle"><input type="checkbox" x-model="drops" @change="loadLogs()" aria-label="Mostrar apenas bloqueios"> <span class="toggle-label">Drops</span></label>
-              <label class="toggle"><input type="checkbox" x-model="allows" @change="loadLogs()" aria-label="Mostrar apenas permitidos"> <span class="toggle-label">Allows</span></label>
+              <label class="toggle"><input type="checkbox" x-model="drops" @change="if (drops) allows = false; loadLogs()" aria-label="Mostrar apenas bloqueios"> <span class="toggle-label">Drops</span></label>
+              <label class="toggle"><input type="checkbox" x-model="allows" @change="if (allows) drops = false; loadLogs()" aria-label="Mostrar apenas permitidos"> <span class="toggle-label">Allows</span></label>
               <input type="text" class="filter-input filter-input-sm" x-model="portFilter" @keydown.enter="loadLogs()" placeholder="Porta" aria-label="Filtro de porta">
               <input type="text" class="filter-input filter-input-sm" x-model="protoFilter" @keydown.enter="loadLogs()" placeholder="Proto" aria-label="Filtro de protocolo">
               <input type="text" class="filter-input filter-input-sm" x-model="fromFilter" @keydown.enter="loadLogs()" placeholder="De" aria-label="Filtro de origem">
@@ -1150,7 +1152,7 @@
             <div class="help-row"><kbd>n</kbd> <span>Ruído de rede local</span></div>
             <div class="help-row"><kbd>p</kbd> <span>Pausar / retomar</span></div>
             <div class="help-row"><kbd>+</kbd>/<kbd>−</kbd> <span>Ajustar janela</span></div>
-            <div class="help-row"><kbd>1</kbd>–<kbd>6</kbd> <span>Abas do Tráfego <span class="help-scope">(só lá)</span></span></div>
+            <div class="help-row"><kbd>1</kbd>–<kbd>5</kbd> <span>Abas do Tráfego; <kbd>6</kbd> Apps quando a fonte é ETW <span class="help-scope">(só lá)</span></span></div>
             <div class="help-row"><kbd>f</kbd> <span>Foco no filtro <span class="help-scope">(Tráfego e Logs)</span></span></div>
           </div>
           <div class="help-section">

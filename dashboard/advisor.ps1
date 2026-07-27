@@ -334,10 +334,10 @@ function Invoke-WufwAdvisorExpert {
                 [void]$lines.Add("Para permitir esta conexão: wufw allow in from $ip to any port $port proto tcp")
                 [void]$lines.Add('Sempre revise com --dry-run antes de aplicar.')
                 $commands = @("wufw allow in from $ip to any port $port proto tcp")
-                return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+                return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = @(); severity = 'info'; source = 'expert' }
             }
             [void]$lines.Add('Para analisar um bloqueio, informe o IP de origem e a porta.')
-            return [ordered]@{ text = ($lines -join "`n"); commands = @(); tables = $null; severity = 'info'; source = 'expert' }
+            return [ordered]@{ text = ($lines -join "`n"); commands = @(); tables = @(); severity = 'info'; source = 'expert' }
         }
         'security-audit' {
             $lines = [System.Collections.ArrayList]::new()
@@ -364,7 +364,7 @@ function Invoke-WufwAdvisorExpert {
                 [void]$lines.Add('Não foi possível executar a auditoria.')
                 [void]$lines.Add('Verifique o estado com: wufw status')
             }
-            return [ordered]@{ text = ($lines -join "`n"); commands = @('wufw doctor --deep'); tables = $null; severity = $severity; source = 'expert' }
+            return [ordered]@{ text = ($lines -join "`n"); commands = @('wufw doctor --deep'); tables = @(); severity = $severity; source = 'expert' }
         }
         'traffic-overview' {
             $lines = [System.Collections.ArrayList]::new()
@@ -381,7 +381,7 @@ function Invoke-WufwAdvisorExpert {
             [void]$lines.Add('  wufw log summary      ← resumo do log')
             [void]$lines.Add('  wufw log summary --drops  ← só bloqueios')
             $commands = @('wufw log summary', 'wufw log summary --drops')
-            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = @(); severity = 'info'; source = 'expert' }
         }
         'suggest-rules' {
             $lines = [System.Collections.ArrayList]::new()
@@ -393,7 +393,7 @@ function Invoke-WufwAdvisorExpert {
             [void]$lines.Add('O comando analisa o log e sugere regras allow para tráfego legítimo bloqueado.')
             [void]$lines.Add('Use --dry-run para validar antes de aplicar.')
             $commands = @('wufw suggest --drops')
-            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = @(); severity = 'info'; source = 'expert' }
         }
         'find-rule' {
             $lines = [System.Collections.ArrayList]::new()
@@ -413,7 +413,7 @@ function Invoke-WufwAdvisorExpert {
             [void]$lines.Add('')
             [void]$lines.Add('Para detalhes: wufw show')
             $commands = @('wufw show', 'wufw status verbose')
-            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = @(); severity = 'info'; source = 'expert' }
         }
         'generate-report' {
             $lines = [System.Collections.ArrayList]::new()
@@ -434,7 +434,7 @@ function Invoke-WufwAdvisorExpert {
             [void]$lines.Add('')
             [void]$lines.Add('Relatório completo: wufw doctor --deep')
             $commands = @('wufw doctor --deep', 'wufw export relatorio.json')
-            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = @(); severity = 'info'; source = 'expert' }
         }
         'how-to' {
             $lines = [System.Collections.ArrayList]::new()
@@ -466,7 +466,7 @@ function Invoke-WufwAdvisorExpert {
                 [void]$lines.Add('  wufw help')
                 $commands = @('wufw help')
             }
-            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = @(); severity = 'info'; source = 'expert' }
         }
         'status-report' {
             $lines = [System.Collections.ArrayList]::new()
@@ -497,7 +497,7 @@ function Invoke-WufwAdvisorExpert {
                 [void]$lines.Add('WUFW: estado não disponível')
             }
             $commands = @('wufw status verbose')
-            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = @(); severity = 'info'; source = 'expert' }
         }
         'temporary-info' {
             $lines = [System.Collections.ArrayList]::new()
@@ -522,7 +522,7 @@ function Invoke-WufwAdvisorExpert {
             [void]$lines.Add('')
             [void]$lines.Add('Para gerenciar: wufw temporary list | extend | revoke')
             $commands = @('wufw temporary list')
-            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = @(); severity = 'info'; source = 'expert' }
         }
         default {
             # generic-help
@@ -542,7 +542,7 @@ function Invoke-WufwAdvisorExpert {
             }
             [void]$lines.Add('Comandos úteis: wufw help | wufw status | wufw doctor')
             $commands = @('wufw help', 'wufw status', 'wufw doctor')
-            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = $null; severity = 'info'; source = 'expert' }
+            return [ordered]@{ text = ($lines -join "`n"); commands = $commands; tables = @(); severity = 'info'; source = 'expert' }
         }
     }
 }
@@ -569,7 +569,7 @@ function Invoke-WufwAdvisorLlm {
         return [ordered]@{
             text     = 'Limite de consultas IA atingido (10/min). Usando análise offline.'
             commands = @()
-            tables   = $null
+            tables   = @()
             severity = 'info'
             source   = 'expert'
         }
@@ -653,7 +653,7 @@ REGRAS DE SEGURANCA:
                 $commands += $cmd
             }
         }
-        return [ordered]@{ text = $responseText; commands = $commands; tables = $null; severity = 'info'; source = 'llm' }
+        return [ordered]@{ text = $responseText; commands = $commands; tables = @(); severity = 'info'; source = 'llm' }
     } catch {
         return $null
     }

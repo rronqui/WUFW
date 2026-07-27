@@ -64,10 +64,30 @@ function parseRuntimeFilter(text) {
   return f;
 }
 
-function matchFilter(row, f) {
+function matchFilter(row, f, mode = 'flows') {
   if (!f || Object.keys(f).length === 0) return true;
   if (f.action === 'drop' && (row.dropped ?? row.drop ?? 0) === 0) return false;
   if (f.action === 'allow' && (row.allowed ?? row.allow ?? 0) === 0) return false;
+  // As visões agregadas não carregam todas as dimensões do fluxo. O servidor
+  // já aplica o filtro antes de agregá-las; no cliente só se revalida a
+  // dimensão que a própria linha representa. Tratar key de Destinos como
+  // origem, por exemplo, fazia um filtro "from" apagar a tabela inteira.
+  if (mode === 'sources') {
+    return !f.from || String(row.key || row.src || '').includes(f.from);
+  }
+  if (mode === 'destinations') {
+    return !f.to || String(row.key || row.dst || '').includes(f.to);
+  }
+  if (mode === 'ports') {
+    const rp = String(row.port || '');
+    if (f.port && !f.port.split(',').includes(rp)) return false;
+    if (f.notPort && f.notPort.split(',').includes(rp)) return false;
+    return true;
+  }
+  if (mode === 'protocols') {
+    return !f.proto || String(row.proto || row.protocol || '').toLowerCase() === String(f.proto).toLowerCase();
+  }
+  if (mode === 'apps') return true;
   if (f.port) {
     const ports = f.port.split(',');
     const rp = String(row.port || row.dstPort || '');
@@ -582,8 +602,8 @@ function wsDispatch(msg) {
         a.messages.push({
           role: 'assistant',
           text: msg.data.text || '',
-          commands: msg.data.commands || [],
-          tables: msg.data.tables || [],
+          commands: advisorCommands(msg.data.commands),
+          tables: advisorTables(msg.data.tables),
           severity: msg.data.severity || 'info',
           source: msg.data.source || 'expert'
         });
@@ -602,17 +622,22 @@ function wsDispatch(msg) {
 function sendViewState() {
   const t = Alpine.store('traffic');
   const gf = Alpine.store('globalFilter');
-  let filter = t.filterInput || '';
-  if (!filter && gf.action) {
-    const parts = [];
-    if (gf.action === 'drop') parts.push('drops');
-    if (gf.action === 'allow') parts.push('allows');
-    if (gf.port) parts.push('port', gf.port);
-    if (gf.proto) parts.push('proto', gf.proto);
-    if (gf.from) parts.push('from', gf.from);
-    if (gf.to) parts.push('to', gf.to);
-    filter = parts.join(' ');
-  }
+  const parts = [];
+  // O filtro textual e os chips são cumulativos na interface. Antes, qualquer
+  // filtro textual ocultava os chips do servidor; pior, chips sem action
+  // (origem/destino/porta/protocolo) nunca eram enviados. A tabela local parecia
+  // filtrada, mas as visões agregadas continuavam calculadas sobre todo o log.
+  if (t.filterInput && t.filterInput.trim()) parts.push(t.filterInput.trim());
+  if (gf.action === 'drop') parts.push('drops');
+  if (gf.action === 'allow') parts.push('allows');
+  if (gf.port) parts.push('port', gf.port);
+  if (gf.notPort) parts.push('not-port', gf.notPort);
+  if (gf.proto) parts.push('proto', gf.proto);
+  if (gf.from) parts.push('from', gf.from);
+  if (gf.to) parts.push('to', gf.to);
+  if (gf.direction === 'in' || gf.direction === 'out') parts.push(gf.direction);
+  if (gf.app) parts.push('app', gf.app);
+  const filter = parts.join(' ');
   wsSend({
     type: 'view',
     window: t.window,
@@ -781,6 +806,11 @@ function wufwApp() {
       const gf = Alpine.store('globalFilter');
       gf.from = gf.to = gf.port = gf.notPort = gf.proto = gf.direction = gf.action = gf.app = gf.timeRange = gf.label = null;
       Alpine.store('traffic').filterInput = null;
+      // O texto pertence ao componente, enquanto o filtro aplicado pertence ao
+      // store. Limpar só o store deixava o campo exibindo um filtro que já não
+      // existia e um novo Enter o reativava sem o operador perceber.
+      const panel = document.querySelector('#panel-traffic');
+      if (panel) Alpine.$data(panel).filterInput = '';
       sendViewState();
     },
 
@@ -867,7 +897,7 @@ function wufwApp() {
       const filtros = 'd/a: drops/allows · n: ruído · p: pausar · +/−: janela';
       switch (this.view) {
         case 'traffic':
-          return `${comuns} · 1-6: abas · ${filtros} · f: filtro`;
+          return `${comuns} · ${Alpine.store('ws').source === 'etw' ? '1-6' : '1-5'}: abas · ${filtros} · f: filtro`;
         case 'overview':
           return `${comuns} · ${filtros}`;
         case 'logs':
@@ -915,7 +945,7 @@ function wufwApp() {
       // no Tráfego.
       const emTrafego = this.view === 'traffic';
       const veTrafego = emTrafego || this.view === 'overview';
-      if (!veTrafego && ['1','2','3','4','5','6','d','a','n','p','c','+','=','-'].includes(e.key)) return;
+      if (!veTrafego && ['1','2','3','4','5','6','d','a','n','p','+','=','-'].includes(e.key)) return;
       if (!emTrafego && ['1','2','3','4','5','6'].includes(e.key)) return;
 
       switch (e.key) {
@@ -924,7 +954,9 @@ function wufwApp() {
         case '1': case '2': case '3': case '4': case '5': case '6':
           e.preventDefault();
           const modes = ['flows', 'sources', 'destinations', 'ports', 'protocols', 'apps'];
-          t.mode = modes[parseInt(e.key) - 1];
+          const nextMode = modes[parseInt(e.key) - 1];
+          if (nextMode === 'apps' && Alpine.store('ws').source !== 'etw') break;
+          t.mode = nextMode;
           sendViewState();
           break;
         case 'd':
@@ -944,9 +976,6 @@ function wufwApp() {
         case 'p':
           t.paused = !t.paused;
           sendViewState();
-          break;
-        case 'c':
-          t.sparkline = [];
           break;
         case 'f': {
           // Mirava sempre o filtro do Tráfego, o primeiro do documento. Em
@@ -1012,10 +1041,13 @@ function wufwApp() {
       const d = Alpine.store('traffic').detail;
       if (!d) return;
       const gf = Alpine.store('globalFilter');
-      if (d.src || d.key) gf.from = d.src || d.key;
-      if (d.dst) gf.to = d.dst;
-      if (d.port) gf.port = String(d.port);
-      if (d.proto || d.protocol) gf.proto = d.proto || d.protocol;
+      // Substitui as dimensões do fluxo anterior. A versão condicional mantinha
+      // uma porta/destino antiga quando o fluxo novo (ICMP, por exemplo) não
+      // tinha aquele campo e produzia um filtro impossível.
+      gf.from = d.src || d.key || null;
+      gf.to = d.dst || null;
+      gf.port = d.port ? String(d.port) : null;
+      gf.proto = d.proto || d.protocol || null;
       this.updateFilterLabel();
       Alpine.store('traffic').detailOpen = false;
       sendViewState();
@@ -1039,7 +1071,7 @@ function wufwApp() {
         }).then(r => r.json()).then(json => {
           a.loading = false;
           const dd = json.data || json;
-          a.messages.push({ role: 'assistant', text: dd.text || '', commands: dd.commands || [], tables: dd.tables || [], severity: dd.severity || 'info', source: dd.source || 'expert' });
+          a.messages.push({ role: 'assistant', text: dd.text || '', commands: advisorCommands(dd.commands), tables: advisorTables(dd.tables), severity: dd.severity || 'info', source: dd.source || 'expert' });
         }).catch(() => { a.loading = false; });
       }
       Alpine.store('traffic').detailOpen = false;
@@ -1060,7 +1092,8 @@ function wufwApp() {
 /* ---------------------------------------------------------------------------
    TRAFFIC PANEL COMPONENT
    --------------------------------------------------------------------------- */
-function wufwTrafficPanel() {
+function wufwTrafficPanel(options = {}) {
+  const syncMode = options.syncMode !== false;
   return {
     mode: 'flows',
     filterInput: '',
@@ -1072,19 +1105,26 @@ function wufwTrafficPanel() {
     donutChart: null,
 
     init() {
-      this.$watch('mode', () => {
-        Alpine.store('traffic').mode = this.mode;
-        sendViewState();
-        this.$nextTick(() => this.renderCharts());
-      });
-      // Mão contrária: os atalhos 1-6 escrevem no store, e sem isto a aba
-      // visível não mudava — pior, o servidor passava a achar que o cliente
-      // estava em outra aba. A guarda de igualdade impede o laço com o $watch
-      // acima.
-      Alpine.effect(() => {
-        const m = Alpine.store('traffic').mode;
-        if (m && m !== this.mode) this.mode = m;
-      });
+      if (syncMode) {
+        this.$watch('mode', () => {
+          Alpine.store('traffic').mode = this.mode;
+          sendViewState();
+          this.$nextTick(() => this.renderCharts());
+        });
+        // Mão contrária: os atalhos 1-6 escrevem no store, e sem isto a aba
+        // visível não mudava — pior, o servidor passava a achar que o cliente
+        // estava em outra aba. A guarda de igualdade impede o laço com o $watch
+        // acima.
+        Alpine.effect(() => {
+          const m = Alpine.store('traffic').mode;
+          // A leitura de this.mode precisa acontecer fora do efeito. Quando ela
+          // era rastreada aqui, um clique alterava o estado local, reexecutava o
+          // efeito antes do $watch atualizar o store e a aba voltava para Fluxos.
+          queueMicrotask(() => {
+            if (m && m !== this.mode) this.mode = m;
+          });
+        });
+      }
       // Render charts on traffic data changes
       Alpine.effect(() => {
         const s = Alpine.store('traffic').summary;
@@ -1133,11 +1173,11 @@ function wufwTrafficPanel() {
       // Runtime filter
       if (t.filterInput) {
         const f = parseRuntimeFilter(t.filterInput);
-        r = r.filter(row => matchFilter(row, f));
+        r = r.filter(row => matchFilter(row, f, this.mode));
       }
       // Global filter
       if (gf.action || gf.port || gf.proto || gf.from || gf.to) {
-        r = r.filter(row => matchFilter(row, gf));
+        r = r.filter(row => matchFilter(row, gf, this.mode));
       }
       // Drops/allows only
       if (t.dropsOnly) r = r.filter(row => (row.dropped ?? row.drop ?? 0) > 0);
@@ -1197,6 +1237,10 @@ function wufwTrafficPanel() {
     },
 
     setMode(m) {
+      // Atualize a fonte compartilhada primeiro. Se apenas o estado local muda,
+      // o efeito store -> componente ainda enxerga o valor anterior e desfaz o
+      // clique antes que o $watch tenha oportunidade de publicar a nova aba.
+      Alpine.store('traffic').mode = m;
       this.mode = m;
       this.resolverVisiveis();
     },
@@ -1243,6 +1287,15 @@ function wufwTrafficPanel() {
       // A janela desliza a cada 2s: a linha pode sumir entre o render e o
       // clique. Sem guarda, o drawer abria quebrado.
       if (!row) return;
+      // Linhas agregadas não são fluxos: não têm simultaneamente origem,
+      // destino, porta e protocolo. Abrir o drawer com uma origem agregada,
+      // por exemplo, mostrava destino vazio, "/ " e "nada escuta" como se
+      // fossem fatos. Nessas abas a ação correta é detalhar a dimensão,
+      // voltando a Fluxos com o filtro correspondente.
+      if (this.mode !== 'flows') {
+        this.drillDown(row);
+        return;
+      }
       const t = Alpine.store('traffic');
       t.detail = row;
       // Duas consultas no máximo, disparadas só ao abrir: é o ponto onde o
@@ -1284,6 +1337,30 @@ function wufwTrafficPanel() {
       }});
     },
 
+    drillDown(row) {
+      const t = Alpine.store('traffic');
+      let filtro = '';
+      switch (this.mode) {
+        case 'sources': filtro = 'from ' + (row.key || row.src || ''); break;
+        case 'destinations': filtro = 'to ' + (row.key || row.dst || ''); break;
+        case 'ports': filtro = 'port ' + (row.port || row.key || ''); break;
+        case 'protocols': filtro = 'proto ' + (row.proto || row.protocol || row.key || ''); break;
+        case 'apps': {
+          // O agregador entrega o caminho inteiro. O basename evita que espaços
+          // de "Program Files" sejam quebrados pelo formato textual do filtro;
+          // ConvertFrom-WufwLogFilterArgs já transforma o valor em *basename*.
+          const app = String(row.key || row.app || row.name || '');
+          filtro = 'app ' + (app.split(/[\\/]/).pop() || app);
+          break;
+        }
+      }
+      if (!filtro.trim().split(/\s+/)[1]) return;
+      this.filterInput = filtro;
+      t.filterInput = filtro;
+      this.setMode('flows');
+      sendViewState();
+    },
+
     rowClass(row) {
       const d = row.dropped ?? row.drop ?? 0;
       const a = row.allowed ?? row.allow ?? 0;
@@ -1319,7 +1396,8 @@ function wufwTrafficPanel() {
                  (row.ratio > 0 ? ' [' + Math.round(row.ratio * 100) + '% drop]' : '');
         }
         case 'protocols': return row.proto || row.protocol || '';
-        case 'apps': return row.app || row.name || '';
+        // Get-WufwLogSummary agrega aplicações pela propriedade Key.
+        case 'apps': return row.key || row.app || row.name || '';
         default: return '';
       }
     },
@@ -1531,8 +1609,8 @@ function wufwAdvisorPanel() {
             a.messages.push({
               role: 'assistant',
               text: d.text || '',
-              commands: d.commands || [],
-              tables: d.tables || [],
+              commands: advisorCommands(d.commands),
+              tables: advisorTables(d.tables),
               severity: d.severity || 'info',
               source: d.source || 'expert'
             });
@@ -2064,6 +2142,16 @@ function copyToClipboard(text) {
   if (navigator.clipboard && text) {
     navigator.clipboard.writeText(text);
   }
+}
+
+function advisorCommands(value) {
+  return Array.isArray(value) ? value.filter(v => typeof v === 'string' && v.trim()) : [];
+}
+
+function advisorTables(value) {
+  return Array.isArray(value)
+    ? value.filter(v => v && Array.isArray(v.headers) && Array.isArray(v.rows))
+    : [];
 }
 
 /* ---------------------------------------------------------------------------

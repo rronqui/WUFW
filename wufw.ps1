@@ -7735,6 +7735,23 @@ function Invoke-WufwSelfTest {
         $r = Invoke-WufwAdvisor -Message 'xyzzy pergunta sem sentido'
         $r.source -eq 'expert' -and $r.text -match 'help|ajuda|comando'
     }
+    Test-Case 'advisor expert: tabelas vazias preservam contrato de array' {
+        $ok = $true
+        foreach ($mensagem in @(
+            'por que 203.0.113.9 está bloqueado na porta 445?',
+            'minha configuração está segura?',
+            'o que está entrando?',
+            'sugira regras para o que está sendo bloqueado',
+            'qual o status do firewall?',
+            'xyzzy pergunta sem sentido'
+        )) {
+            $r = Invoke-WufwAdvisor -Message $mensagem
+            if ($null -eq $r.tables -or @($r.tables | Where-Object { $null -ne $_ }).Count -ne 0) {
+                $ok = $false
+            }
+        }
+        $ok
+    }
     Test-Case 'advisor expert: comandos sugeridos são válidos' {
         $r = Invoke-WufwAdvisor -Message 'como abro a porta 8080?'
         $valid = $true
@@ -7807,6 +7824,19 @@ function Invoke-WufwSelfTest {
         $a=@(Get-WufwDashboardVisibleEntries $entries $allow $now)
         $d.Count -eq 1 -and $d[0].Action -eq 'DROP' -and
         $a.Count -eq 1 -and $a[0].Action -eq 'ALLOW'
+    }
+    Test-Case 'server: drill-down de Apps aplica filtro ETW por executável' {
+        $now=[DateTimeOffset]::UtcNow
+        $entries=@(
+            [pscustomobject]@{Time=$now;Action='ALLOW';Application='C:\Program Files\Agent Tool\agent.exe'}
+            [pscustomobject]@{Time=$now;Action='ALLOW';Application='C:\Windows\System32\other.exe'}
+        )
+        $view=[ordered]@{
+            Window=60;DropsOnly=$false;AllowsOnly=$false
+            RuntimeFilter='app agent.exe';Source='etw'
+        }
+        $visible=@(Get-WufwDashboardVisibleEntries $entries $view $now)
+        $visible.Count -eq 1 -and $visible[0].Application -like '*agent.exe'
     }
     Test-Case 'server: origem web precisa ser a mesma interface local' {
         $same=[pscustomobject]@{Headers=@{Origin='http://localhost:8420'};LocalEndPoint=[pscustomobject]@{Port=8420}}

@@ -489,8 +489,12 @@ img { max-width: 100%; }
   display: flex; gap: 2px;
   border-bottom: 1px solid var(--border);
   margin: 4px 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
 }
 .tab {
+  flex: 0 0 auto;
   padding: 8px 14px;
   font-size: var(--fs-xs); font-weight: 500;
   color: var(--text-muted);
@@ -749,12 +753,16 @@ img { max-width: 100%; }
 .rule-item:hover { border-color: var(--accent); }
 .rule-header {
   display: flex; align-items: center; gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 8px 12px;
   cursor: pointer;
   font-size: var(--fs-sm);
 }
 .rule-index { color: var(--text-muted); font-size: var(--fs-xs); min-width: 28px; }
-.rule-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rule-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rule-expand { color: var(--text-muted); font-size: var(--fs-xs); }
 .rule-detail { padding: 8px 12px; background: var(--bg-input); }
 
@@ -1058,6 +1066,12 @@ button.kpi:hover { border-color: var(--accent); }
      horizontal do documento. */
   .topbar-status { order: 3; flex: 0 0 100%; width: 100%; }
   .topbar-actions { margin-left: 0; }
+  /* Com badges de taxa/idade reais, título + badges + janela ultrapassavam o
+     card e o botão "+" ficava impossível de alcançar. O estado sintético sem
+     badges não reproduzia o problema. */
+  .card-header { flex-wrap: wrap; }
+  .card-header h2 { min-width: 0; }
+  .card-badges { flex-wrap: wrap; min-width: 0; }
 }
 
 /* --- Alvos de toque: mínimo 24x24 (WCAG 2.2 AA) ------------------------- */

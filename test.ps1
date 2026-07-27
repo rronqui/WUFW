@@ -615,18 +615,32 @@ try {
         # cliente e servidor; 'f' mirava sempre o filtro do Trafego, entao em
         # Logs -- que tem tres filtros proprios -- nao fazia nada.
         $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'
-        if (-not (Test-Path -LiteralPath $js)) { return $false }
+        $html = Join-Path (Split-Path -Parent $main) 'dashboard/public/index.html'
+        if (-not (Test-Path -LiteralPath $js) -or -not (Test-Path -LiteralPath $html)) { return $false }
         $src = Get-Content -LiteralPath $js -Raw
+        $markup = Get-Content -LiteralPath $html -Raw
         $escopo = ($src -match "const emTrafego = this\.view === 'traffic'") -and
                   ($src -match 'if \(!veTrafego &&') -and ($src -match 'if \(!emTrafego &&')
-        # store -> componente, senao a aba visivel nao muda com 1-6.
-        $sincro = $src -match "const m = Alpine\.store\('traffic'\)\.mode;\s*\r?\n\s*if \(m && m !== this\.mode\)"
+        # store -> componente, sem rastrear this.mode no mesmo efeito. Rastrear
+        # os dois lados fazia o clique voltar imediatamente para Fluxos.
+        $sincro = $src -match "const m = Alpine\.store\('traffic'\)\.mode;(?s:.*?)queueMicrotask\(\(\) => \{\s*\r?\n\s*if \(m && m !== this\.mode\)"
+        $clique = $src -match "setMode\(m\)\s*\{\s*(?s:.*?)Alpine\.store\('traffic'\)\.mode = m;\s*\r?\n\s*this\.mode = m;"
+        # Os dois resumos da Visão geral permanecem em Fluxos; só a tela de
+        # Tráfego acompanha a aba compartilhada.
+        $resumosIsolados = ([regex]::Matches($markup, 'wufwTrafficPanel\(\{ syncMode: false \}\)')).Count -eq 2 -and
+                           $src -match 'const syncMode = options\.syncMode !== false'
+        $appsProtegido = $src -match "nextMode === 'apps' && Alpine\.store\('ws'\)\.source !== 'etw'" -and
+                          $markup -match 'Apps quando a fonte é ETW'
         # 'f' procura dentro do painel ATIVO e so foca o que esta visivel.
         $foco = ($src -match "querySelector\('#panel-' \+ this\.view\)") -and
                 ($src -match 'el\.offsetParent !== null')
         # Rodape contextual em vez da lista fixa.
         $rodape = $src -match 'atalhosDaSecao\(\)'
-        $escopo -and $sincro -and $foco -and $rodape
+        # KPIs da Visão geral são destinos determinísticos. Alternar o filtro
+        # fazia "Permitidos" mostrar todos quando o estado já estava ativo.
+        $kpis = $markup -match '\$store\.traffic\.allowsOnly = true; \$store\.traffic\.dropsOnly = false; sendView\(\); setView\(''traffic''\)' -and
+                $markup -match '\$store\.traffic\.dropsOnly = true; \$store\.traffic\.allowsOnly = false; sendView\(\); setView\(''traffic''\)'
+        $escopo -and $sincro -and $clique -and $resumosIsolados -and $appsProtegido -and $foco -and $rodape -and $kpis
     }
     Test-Check 'aba Apps segue a fonte real, nao um valor fixo' {
         $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'
@@ -635,7 +649,32 @@ try {
         # Antes: get etwActive() { return false; }
         ($src -match "etwActive\(\)\s*\{\s*return Alpine\.store\('ws'\)\.source === 'etw'") -and
         ($src -notmatch 'ETW not available from WS by default') -and
-        ($src -match 'function nomeDoPrograma\(')
+        ($src -match 'function nomeDoPrograma\(') -and
+        # O agregador usa Key; procurar apenas app/name deixava a coluna vazia.
+        ($src -match "case 'apps': return row\.key \|\| row\.app \|\| row\.name") -and
+        # Ação em linha agregada detalha a dimensão; não abre drawer de fluxo
+        # com destino/porta vazios e conclusões falsas sobre regra/processo.
+        ($src -match "if \(this\.mode !== 'flows'\)\s*\{\s*this\.drillDown\(row\)") -and
+        ($src -match "case 'apps': \{(?s:.*?)filtro = 'app '")
+    }
+    Test-Check 'filtros visuais completos chegam cumulativamente ao backend' {
+        $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'
+        $srv = Join-Path (Split-Path -Parent $main) 'dashboard/server.ps1'
+        if (-not (Test-Path -LiteralPath $js) -or -not (Test-Path -LiteralPath $srv)) { return $false }
+        $src = Get-Content -LiteralPath $js -Raw
+        $server = Get-Content -LiteralPath $srv -Raw
+        # Origem/destino/porta/protocolo sem action antes só filtravam a tabela
+        # já recebida; o servidor continuava agregando o log inteiro. O texto e
+        # os chips também se anulavam, embora a UI exibisse ambos.
+        $cliente = ($src -match "if \(t\.filterInput && t\.filterInput\.trim\(\)\) parts\.push") -and
+                   ($src -match "if \(gf\.port\) parts\.push\('port', gf\.port\)") -and
+                   ($src -match "if \(gf\.from\) parts\.push\('from', gf\.from\)") -and
+                   ($src -match "if \(gf\.to\) parts\.push\('to', gf\.to\)")
+        # O filtro de aplicação só é válido com a fonte ETW, propriedade da
+        # captura que precisa acompanhar cada conexão.
+        $servidor = ($server -match 'Source\s+=\s+"\$\(\$Shared\.Source\)"') -and
+                    ($server -match "contains '--app'(?s:.*?)tokens\.Add\('--source'\)")
+        $cliente -and $servidor
     }
     Test-Check 'rotulo de fluxo coloca IPv6 entre colchetes' {
         # "2001:4860:4860::8888:443" é um endereço IPv6 válido por si só: colado
