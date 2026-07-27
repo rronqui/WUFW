@@ -365,8 +365,9 @@ img { max-width: 100%; }
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
-.data-table tbody tr { transition: background var(--transition); cursor: pointer; }
+.data-table tbody tr { transition: background var(--transition); }
 .data-table tbody tr:hover { background: var(--bg-card-hover); }
+.data-table tbody tr.interactive-row { cursor: pointer; }
 .data-table tbody tr[aria-selected="true"] { background: var(--accent-bg); }
 .data-table-compact { font-size: var(--fs-xs); }
 .data-table-compact th, .data-table-compact td { padding: 4px 8px; }
@@ -451,10 +452,10 @@ img { max-width: 100%; }
   min-width: 56px;
   padding: 4px 8px;
   border-radius: var(--radius-sm);
-  cursor: pointer;
   transition: background var(--transition);
   user-select: none;
 }
+.counter:is(button) { cursor: pointer; }
 .counter:hover { background: var(--bg-card-hover); }
 .counter-value { font-size: var(--fs-xl); font-weight: 700; font-family: var(--font-mono); }
 .counter-label { font-size: var(--fs-xs); color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }

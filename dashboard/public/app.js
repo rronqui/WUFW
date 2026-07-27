@@ -14,6 +14,22 @@ function esc(s) {
   return d.innerHTML;
 }
 
+function storageGet(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function storageSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Preferências locais são opcionais; a interface continua funcional sem elas.
+  }
+}
+
 function fmtTime(iso) {
   if (!iso) return '';
   try {
@@ -527,6 +543,10 @@ function wsConnect() {
     Alpine.store('ws').reconnectIn = 0;
     // Subscribe
     wsSend({ type: 'subscribe', panels: ['traffic', 'alerts', 'state', 'advisor'] });
+    // Uma reconexão cria um novo cliente no servidor, com preferências padrão.
+    // Reenvie a visão mantida no store para filtros, janela, pausa e aba não
+    // divergirem silenciosamente dos dados agregados recebidos.
+    sendViewState();
     // Ping
     clearInterval(wsPingInterval);
     wsPingInterval = setInterval(() => wsSend({ type: 'ping' }), WS_PING_MS);
@@ -748,7 +768,7 @@ function wufwApp() {
   return {
     browserSupported: typeof WebSocket !== 'undefined',
     loading: true,
-    theme: localStorage.getItem('wufw-theme') || 'dark',
+    theme: storageGet('wufw-theme') || 'dark',
     showHelp: false,
     elevationDismissed: false,
 
@@ -793,7 +813,7 @@ function wufwApp() {
     setView(id) {
       if (!this.sections.some(s => s.id === id)) return;
       this.view = id;
-      try { localStorage.setItem('wufw-view', id); } catch {}
+      storageSet('wufw-view', id);
       if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id);
       // ECharts mede o contêiner na hora do setOption. Um gráfico que estava
       // em seção oculta ficou com tamanho zero; ao exibir, precisa remedir.
@@ -807,7 +827,7 @@ function wufwApp() {
       if (temaDaUrl === 'light' || temaDaUrl === 'dark') this.theme = temaDaUrl;
       document.documentElement.setAttribute('data-theme', this.theme);
       // Check prefers-color-scheme for initial theme
-      if (!temaDaUrl && !localStorage.getItem('wufw-theme')) {
+      if (!temaDaUrl && !storageGet('wufw-theme')) {
         if (window.matchMedia('(prefers-color-scheme: light)').matches) {
           this.theme = 'light';
           document.documentElement.setAttribute('data-theme', 'light');
@@ -815,7 +835,7 @@ function wufwApp() {
       }
       // Seção inicial: âncora da URL tem prioridade sobre a última usada.
       const doHash = location.hash.slice(1);
-      const salva = (() => { try { return localStorage.getItem('wufw-view'); } catch { return null; } })();
+      const salva = storageGet('wufw-view');
       const inicial = [doHash, salva].find(v => v && this.sections.some(s => s.id === v));
       if (inicial) this.view = inicial;
       window.addEventListener('hashchange', () => {
@@ -919,7 +939,7 @@ function wufwApp() {
     toggleTheme() {
       this.theme = this.theme === 'dark' ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', this.theme);
-      localStorage.setItem('wufw-theme', this.theme);
+      storageSet('wufw-theme', this.theme);
     },
 
     dismissElevation() {

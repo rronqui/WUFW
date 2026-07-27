@@ -325,7 +325,7 @@
                     </td></tr>
                   </template>
                   <template x-for="(row, i) in filteredRows.slice(0, 8)" :key="i">
-                    <tr :class="rowClass(row)" tabindex="0" @keydown.enter="openDetail(row)" @dblclick="openDetail(row)">
+                    <tr :class="[rowClass(row), 'interactive-row']" tabindex="0" @keydown.enter="openDetail(row)" @dblclick="openDetail(row)">
                       <td x-text="rowLabel(row)"></td>
                       <td x-text="row.total"></td>
                       <td class="cell-allow" x-text="row.allowed ?? row.allow ?? 0"></td>
@@ -418,9 +418,9 @@
                     <thead>
                       <tr>
                         <th scope="col">Rótulo</th>
-                        <th scope="col" @click="sortBy('total')" class="sortable" :aria-sort="sortCol==='total' ? (sortDir==='asc'?'ascending':'descending') : 'none'">Total <span x-show="sortCol==='total'" x-text="sortDir==='asc'?'▲':'▼'"></span></th>
-                        <th scope="col" @click="sortBy('allowed')" class="sortable" :aria-sort="sortCol==='allowed' ? (sortDir==='asc'?'ascending':'descending') : 'none'">Allow <span x-show="sortCol==='allowed'" x-text="sortDir==='asc'?'▲':'▼'"></span></th>
-                        <th scope="col" @click="sortBy('dropped')" class="sortable" :aria-sort="sortCol==='dropped' ? (sortDir==='asc'?'ascending':'descending') : 'none'">Drop <span x-show="sortCol==='dropped'" x-text="sortDir==='asc'?'▲':'▼'"></span></th>
+                        <th scope="col" tabindex="0" @click="sortBy('total')" @keydown.enter="sortBy('total')" @keydown.space.prevent="sortBy('total')" class="sortable" :aria-sort="sortCol==='total' ? (sortDir==='asc'?'ascending':'descending') : 'none'">Total <span x-show="sortCol==='total'" x-text="sortDir==='asc'?'▲':'▼'"></span></th>
+                        <th scope="col" tabindex="0" @click="sortBy('allowed')" @keydown.enter="sortBy('allowed')" @keydown.space.prevent="sortBy('allowed')" class="sortable" :aria-sort="sortCol==='allowed' ? (sortDir==='asc'?'ascending':'descending') : 'none'">Allow <span x-show="sortCol==='allowed'" x-text="sortDir==='asc'?'▲':'▼'"></span></th>
+                        <th scope="col" tabindex="0" @click="sortBy('dropped')" @keydown.enter="sortBy('dropped')" @keydown.space.prevent="sortBy('dropped')" class="sortable" :aria-sort="sortCol==='dropped' ? (sortDir==='asc'?'ascending':'descending') : 'none'">Drop <span x-show="sortCol==='dropped'" x-text="sortDir==='asc'?'▲':'▼'"></span></th>
                         <th scope="col"><span class="sr-only">Ações</span></th>
                       </tr>
                     </thead>
@@ -435,7 +435,7 @@
                         </td></tr>
                       </template>
                       <template x-for="(row, i) in filteredRows" :key="i">
-                        <tr :class="rowClass(row)" @click="selectRow(i)" @dblclick="openDetail(row)" tabindex="0"
+                        <tr :class="[rowClass(row), 'interactive-row']" @click="selectRow(i)" @dblclick="openDetail(row)" tabindex="0"
                             @keydown.enter="openDetail(row)" :aria-selected="$store.traffic.selected === i">
                           <td x-text="rowLabelComNome(row)"></td>
                           <td x-text="row.total"></td>

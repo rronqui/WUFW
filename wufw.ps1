@@ -375,6 +375,12 @@ function Get-WufwLegacyRuleId {
 function ConvertTo-WufwNormalizedState {
     param($State)
     if ($null -eq $State -or $State -isnot [System.Collections.IDictionary]) { throw 'o estado não é um objeto JSON válido.' }
+    # Ausência do campo pertence a versões legadas e recebe o default abaixo.
+    # Um campo explicitamente nulo, porém, é corrupção: convertê-lo para @()
+    # apagaria silenciosamente todas as regras na mutação seguinte.
+    if ($State.Contains('rules') -and $null -eq $State.rules) {
+        throw "campo 'rules' precisa ser um array JSON."
+    }
     $default = New-WufwDefaultState
     foreach ($k in $default.Keys) {
         if (-not $State.Contains($k)) { $State[$k] = $default[$k] }
@@ -510,7 +516,9 @@ function Get-WufwState {
     }
     try {
         $raw = Get-Content -LiteralPath $script:StatePath -Raw -Encoding UTF8
-        if ([string]::IsNullOrWhiteSpace($raw)) { return (New-WufwDefaultState) }
+        if ([string]::IsNullOrWhiteSpace($raw)) {
+            throw 'o arquivo existe, mas está vazio.'
+        }
         $state = ConvertTo-WufwHashtable (ConvertFrom-Json $raw)
     }
     catch {
@@ -542,8 +550,10 @@ function Set-WufwState {
 
 function Backup-WufwState {
     if (-not (Test-Path -LiteralPath $script:StatePath)) { return $null }
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $dest = Join-Path $script:BackupDir "state-$stamp.json"
+    # Dois resets rápidos não podem sobrescrever o único backup recuperável.
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
+    $suffix = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $dest = Join-Path $script:BackupDir "state-$stamp-$suffix.json"
     Copy-Item -LiteralPath $script:StatePath -Destination $dest -Force
     return $dest
 }
@@ -1663,9 +1673,11 @@ function Sync-WufwFirewall {
             [void](New-NetFirewallRule @p -PolicyStore PersistentStore -ErrorAction Stop)
             [void]$created.Add($p.Name)
         }
-        if (-not $State.enabled -and $previousRuleStates.Count -gt 0) {
-            # Desabilita a geração anterior antes do commit. Se a limpeza posterior
-            # falhar, resíduos antigos continuam sem efeito em vez de reabrir tráfego.
+        if ($previousRuleStates.Count -gt 0) {
+            # A geração anterior precisa ficar sem efeito ANTES do commit também
+            # em transições ativo -> ativo. Caso contrário, uma regra Allow
+            # removida continuaria liberando tráfego se a limpeza posterior
+            # falhasse, contrariando a garantia de falhar fechado.
             foreach ($oldRule in $previousRuleStates) {
                 Set-NetFirewallRule -Name $oldRule.Name -PolicyStore PersistentStore -Enabled False -ErrorAction Stop
             }
@@ -1676,23 +1688,57 @@ function Sync-WufwFirewall {
             Set-NetFirewallProfile -All -PolicyStore PersistentStore -Enabled True -ErrorAction Stop
         }
         else { [void](Restore-WufwManagedProfiles) }
-        Update-WufwLimitWatcher $State
-        Update-WufwTemporaryRuleTask $State
-
         $State.generation = $generation
         Set-WufwState $State
+        # Os processos/tarefas internos leem state.json ao iniciar. Armá-los
+        # antes do commit permitia que o primeiro watcher de limit lesse o
+        # estado antigo, não encontrasse regra alguma e encerrasse imediatamente.
+        Update-WufwLimitWatcher $State
+        Update-WufwTemporaryRuleTask $State
     }
     catch {
-        foreach ($n in $created) { Remove-NetFirewallRule -Name $n -PolicyStore PersistentStore -ErrorAction SilentlyContinue }
-        Restore-WufwProfileSnapshot $profileSnapshot -BestEffort
-        foreach ($oldRule in $previousRuleStates) {
-            Set-NetFirewallRule -Name $oldRule.Name -PolicyStore PersistentStore -Enabled $oldRule.Enabled -ErrorAction SilentlyContinue
+        $applyError = $_.Exception.Message
+        $rollbackFailures = [System.Collections.Generic.List[string]]::new()
+        foreach ($n in $created) {
+            try {
+                Remove-NetFirewallRule -Name $n -PolicyStore PersistentStore -ErrorAction Stop
+            } catch {
+                $rollbackFailures.Add("regra nova '$n': $($_.Exception.Message)")
+            }
         }
-        try { Set-WufwBaselineFileRaw $baselineRaw } catch { }
-        try { Set-WufwState $previousState } catch { }
-        try { Update-WufwLimitWatcher $previousState } catch { }
-        try { Update-WufwTemporaryRuleTask $previousState } catch { }
-        throw "falha ao aplicar a configuração; a nova geração foi revertida: $($_.Exception.Message)"
+        try {
+            Restore-WufwProfileSnapshot $profileSnapshot -BestEffort
+            $restoredProfiles = Get-WufwProfileSnapshot
+            if ((ConvertTo-Json $restoredProfiles -Compress) -ne (ConvertTo-Json $profileSnapshot -Compress)) {
+                $rollbackFailures.Add('perfis do Firewall do Windows não retornaram ao estado anterior')
+            }
+        } catch {
+            $rollbackFailures.Add("perfis do Firewall do Windows: $($_.Exception.Message)")
+        }
+        foreach ($oldRule in $previousRuleStates) {
+            try {
+                Set-NetFirewallRule -Name $oldRule.Name -PolicyStore PersistentStore -Enabled $oldRule.Enabled -ErrorAction Stop
+            } catch {
+                $rollbackFailures.Add("regra anterior '$($oldRule.Name)': $($_.Exception.Message)")
+            }
+        }
+        try { Set-WufwBaselineFileRaw $baselineRaw } catch {
+            $rollbackFailures.Add("política-base: $($_.Exception.Message)")
+        }
+        try { Set-WufwState $previousState } catch {
+            $rollbackFailures.Add("estado persistido: $($_.Exception.Message)")
+        }
+        try { Update-WufwLimitWatcher $previousState } catch {
+            $rollbackFailures.Add("monitor de limites: $($_.Exception.Message)")
+        }
+        try { Update-WufwTemporaryRuleTask $previousState } catch {
+            $rollbackFailures.Add("tarefa temporária: $($_.Exception.Message)")
+        }
+        if ($rollbackFailures.Count -gt 0) {
+            $details = $rollbackFailures -join '; '
+            throw "falha ao aplicar a configuração e a reversão ficou incompleta ($details). Erro original: $applyError"
+        }
+        throw "falha ao aplicar a configuração; a nova geração foi revertida: $applyError"
     }
 
     # A configuração e o estado já estão comprometidos. Resíduos de uma geração
@@ -7432,6 +7478,36 @@ function Invoke-WufwSelfTest {
         $badInt=try { Assert-WufwStateValid $b; $false } catch { $_.Exception.Message -match 'inteiro JSON' }
         $badBool -and $badInt
     }
+    Test-Case 'estado: rules nulo é recusado em vez de apagar política' {
+        $s = New-WufwDefaultState
+        $s.rules = $null
+        try {
+            [void](ConvertTo-WufwNormalizedState $s)
+            $false
+        }
+        catch { $_.Exception.Message -match "campo 'rules'.*array JSON" }
+    }
+    Test-Case 'backup: operações rápidas não sobrescrevem a cópia anterior' {
+        $oldStatePath = $script:StatePath
+        $oldBackupDir = $script:BackupDir
+        $testRoot = Join-Path $env:TEMP ('wufw-backup-' + [guid]::NewGuid().ToString('N'))
+        try {
+            $script:StatePath = Join-Path $testRoot 'state.json'
+            $script:BackupDir = Join-Path $testRoot 'backups'
+            [void](New-Item -ItemType Directory -Path $script:BackupDir -Force)
+            [IO.File]::WriteAllText($script:StatePath, '{}', [Text.UTF8Encoding]::new($false))
+            $first = Backup-WufwState
+            $second = Backup-WufwState
+            $first -ne $second -and
+                (Test-Path -LiteralPath $first) -and
+                (Test-Path -LiteralPath $second)
+        }
+        finally {
+            Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
+            $script:StatePath = $oldStatePath
+            $script:BackupDir = $oldBackupDir
+        }
+    }
     Test-Case 'parse: perfil, tipo, programa e serviço' {
         $r=ConvertFrom-WufwRuleTokens @('allow','443/tcp','profile','private,domain','interface-type','wireless','program','C:\Windows\System32\svchost.exe','service','Dnscache')
         $r.profile -eq 'private,domain' -and $r.interfaceType -eq 'wireless' -and $r.program -like '*svchost.exe' -and $r.service -eq 'Dnscache'
@@ -7609,6 +7685,22 @@ function Invoke-WufwSelfTest {
             Remove-WufwHistoryOld -KeepDays 30
             -not (Test-Path -LiteralPath $old)
         } finally { $script:Root = $oldRoot; $script:HistoryDir = Join-Path $script:Root 'history' }
+    }
+    Test-Case 'history: rotação preserva o dia de fronteira da janela' {
+        $oldRoot = $script:Root; $script:Root = Join-Path $env:TEMP ('wufw-hist-' + [guid]::NewGuid().ToString('N'))
+        $script:HistoryDir = Join-Path $script:Root 'history'
+        try {
+            [void](New-Item -ItemType Directory -Path $script:HistoryDir -Force)
+            $boundaryName = [DateTimeOffset]::UtcNow.AddDays(-30).ToString('yyyy-MM-dd') + '.jsonl'
+            $boundary = Join-Path $script:HistoryDir $boundaryName
+            [IO.File]::WriteAllText($boundary, '{"t":"fronteira"}')
+            Remove-WufwHistoryOld -KeepDays 30
+            Test-Path -LiteralPath $boundary
+        } finally {
+            Remove-Item -LiteralPath $script:Root -Recurse -Force -ErrorAction SilentlyContinue
+            $script:Root = $oldRoot
+            $script:HistoryDir = Join-Path $script:Root 'history'
+        }
     }
 
 
@@ -9186,13 +9278,16 @@ try {
 catch {
     $operationError = $_.Exception.Message
     $recoveryToRemove = if ($pendingRecovery) { $pendingRecovery } else { $recoveryHolder.Manifest }
-    if ($recoveryToRemove) {
+    $rollbackIncomplete = $operationError -like '*reversão ficou incompleta*'
+    if ($recoveryToRemove -and -not $rollbackIncomplete) {
         try {
             # Serializa a limpeza com uma tarefa de rollback que possa ter
             # vencido no mesmo instante em que a mutação falhou.
             Invoke-WufwLocked { Remove-WufwTimedRecovery $recoveryToRemove }
         }
         catch { Add-WufwWarning "a operação falhou e o rollback automático não pôde ser desarmado com segurança: $($_.Exception.Message)" }
+    } elseif ($recoveryToRemove) {
+        Add-WufwWarning 'a reversão imediata ficou incompleta; a recuperação temporizada foi preservada para uma nova tentativa automática.'
     }
     Write-WufwError $operationError
     Show-WufwWarnings

@@ -236,6 +236,18 @@ try {
         $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main validate $fixture 2>&1 | Out-String
         $LASTEXITCODE -eq 1 -and $out -match 'booleano JSON'
     }
+    Test-Check 'estado persistido vazio falha fechado' {
+        $stateDir = Join-Path $testData 'wufw'
+        [IO.Directory]::CreateDirectory($stateDir) | Out-Null
+        [IO.File]::WriteAllText((Join-Path $stateDir 'state.json'), '', [Text.UTF8Encoding]::new($false))
+        try {
+            $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main status 2>&1 | Out-String
+            $LASTEXITCODE -eq 1 -and $out -match 'estado corrompido' -and $out -match 'vazio'
+        }
+        finally {
+            Remove-Item -LiteralPath $stateDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
     Test-Check 'init apenas visualiza e não grava estado' {
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json init web-server | Out-String
         $obj = $raw | ConvertFrom-Json
@@ -728,6 +740,34 @@ try {
         $servidor = ($server -match 'Source\s+=\s+"\$\(\$Shared\.Source\)"') -and
                     ($server -match "contains '--app'(?s:.*?)tokens\.Add\('--source'\)")
         $cliente -and $servidor
+    }
+    Test-Check 'reconexão WebSocket restaura preferências da visão' {
+        $js = Join-Path (Split-Path -Parent $main) 'dashboard/public/app.js'
+        if (-not (Test-Path -LiteralPath $js)) { return $false }
+        $src = Get-Content -LiteralPath $js -Raw
+        $open = [regex]::Match(
+            $src,
+            'wsSocket\.onopen\s*=\s*\(\)\s*=>\s*\{(?<body>[\s\S]*?)\r?\n\s*\};'
+        )
+        $open.Success -and
+        $open.Groups['body'].Value -match 'subscribe' -and
+        $open.Groups['body'].Value -match 'sendViewState\(\)'
+    }
+    Test-Check 'commit desativa geração antiga e precede tarefas dependentes do estado' {
+        $src = Get-Content -LiteralPath $main -Raw -Encoding UTF8
+        $sync = [regex]::Match(
+            $src,
+            'function Sync-WufwFirewall\s*\{(?<body>[\s\S]*?)\r?\n\}\r?\n\r?\nfunction Set-WufwDefaultPolicies'
+        )
+        if (-not $sync.Success) { return $false }
+        $body = $sync.Groups['body'].Value
+        $disable = $body.IndexOf('Set-NetFirewallRule -Name $oldRule.Name')
+        $commit = $body.IndexOf('Set-WufwState $State')
+        $watcher = $body.IndexOf('Update-WufwLimitWatcher $State')
+        $temporary = $body.IndexOf('Update-WufwTemporaryRuleTask $State')
+        $disable -ge 0 -and $commit -gt $disable -and
+        $watcher -gt $commit -and $temporary -gt $commit -and
+        $body -notmatch 'if \(-not \$State\.enabled -and \$previousRuleStates\.Count'
     }
     Test-Check 'consultor informa fallback e tolera provedor lento' {
         $adv = Join-Path (Split-Path -Parent $main) 'dashboard/advisor.ps1'

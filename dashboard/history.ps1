@@ -218,12 +218,18 @@ function Get-WufwHistory {
 function Remove-WufwHistoryOld {
     param([int]$KeepDays = 30)
     if (-not (Test-Path -LiteralPath $script:HistoryDir)) { return }
-    $cutoff = [DateTimeOffset]::UtcNow.AddDays(-$KeepDays)
+    # Os arquivos são diários. Comparar meia-noite com o instante exato do
+    # cutoff apagava o arquivo de fronteira inteiro e perdia as horas ainda
+    # pertencentes à janela de 30 dias.
+    $cutoffDay = [DateTimeOffset]::new(
+        [DateTimeOffset]::UtcNow.AddDays(-$KeepDays).UtcDateTime.Date,
+        [TimeSpan]::Zero
+    )
     foreach ($file in @(Get-ChildItem -LiteralPath $script:HistoryDir -Filter '*.jsonl' -ErrorAction SilentlyContinue)) {
         try {
             $fileDay = [DateTime]::ParseExact($file.BaseName, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
             $fileDate = [DateTimeOffset]::new($fileDay, [TimeSpan]::Zero)
-            if ($fileDate -lt $cutoff) { Remove-Item -LiteralPath $file.FullName -Force }
+            if ($fileDate -lt $cutoffDay) { Remove-Item -LiteralPath $file.FullName -Force }
         } catch { }
     }
 }
