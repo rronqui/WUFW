@@ -883,11 +883,13 @@ rollback/confirm, hardening, limit, reset, desinstalação, baseline e regra
 externa sentinela, regra temporária/tarefa SYSTEM/expiração real, aprendizagem
 com log sintético, observabilidade (`log summary` sintético e com eventos WFP
 reais, filtros ricos, alerta de varredura e direção do `suggest`) e
-auditoria/limpeza conservadora. A execução 1.1.0 concluiu as 16 etapas então
-existentes em Windows 11 25H2 pt-BR isolado e confirmou limpeza final; a etapa
-de observabilidade foi adicionada depois e ainda não possui execução registrada.
-GPO/MDM reais, reboot durante rollback e queda deliberada de RDP são testes
-ambientais adicionais recomendados, não alegados como executados.
+auditoria/limpeza conservadora. A versão pública atual é **1.2.0** (17 etapas no
+script). A última execução registrada da VM foi sobre o build **1.1.0** (16
+etapas então existentes) em Windows 11 25H2 pt-BR isolado e confirmou limpeza
+final; a etapa de observabilidade foi adicionada depois e ainda não possui
+execução registrada. GPO/MDM reais, reboot durante rollback e queda deliberada
+de RDP são testes ambientais adicionais recomendados, não alegados como
+executados.
 
 O script de integração recusa host físico e rota IPv4 padrão e exige a flag
 `-IUnderstandThisChangesFirewall`. Execute somente em VM com snapshot.

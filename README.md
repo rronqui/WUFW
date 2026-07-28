@@ -692,14 +692,15 @@ WFP reais, filtros ricos, alerta de varredura e direção do `suggest`) e
 auditoria/limpeza. Ao final grava
 `integration-result.json` e `integration-transcript.txt` ao lado do script.
 
-A validação 1.1.0 executou com sucesso as 16 etapas então existentes em Windows
-11 25H2 pt-BR isolado (a etapa de observabilidade foi adicionada depois e ainda
-não possui execução registrada). A suíte atual tem 17 etapas de integração e
-cerca de 193 autotestes internos + 91 testes externos no host com
-`%ProgramData%` isolado. O relatório 1.1.0 confirma desinstalação
-e limpeza final, ausência de rota padrão e preservação da sentinela externa.
-GPO/MDM reais, reboot durante rollback e queda deliberada de uma sessão RDP são
-cenários ambientais adicionais recomendados, não alegados como cobertos.
+A versão pública atual é **1.2.0** (17 etapas de integração no script, cerca de
+193 autotestes internos e 91 testes externos no host com `%ProgramData%`
+isolado). A última execução registrada da VM de integração foi feita sobre o
+build **1.1.0** (16 etapas então existentes) em Windows 11 25H2 pt-BR isolado e
+confirmou desinstalação/limpeza final, ausência de rota padrão e preservação da
+sentinela externa; a 17ª etapa (observabilidade) entrou depois e ainda não tem
+execução registrada. GPO/MDM reais, reboot durante rollback e queda deliberada
+de uma sessão RDP são cenários ambientais adicionais recomendados, não alegados
+como cobertos.
 
 Para ajuda embarcada completa:
 
