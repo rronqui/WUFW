@@ -160,7 +160,7 @@ try {
     }
     Test-Check 'referência técnica cobre todos os comandos públicos e campos de estado' {
         $reference = Get-Content -LiteralPath (Join-Path $root 'REFERENCE.md') -Raw -Encoding UTF8
-        $commands = @('enable','disable','reload','reset','status','show','default','allow','deny','reject','limit','insert','prepend','delete','temporary','learn','cleanup','logging','app','doctor','explain','validate','diff','export','apply','import','snapshot','init','suggest','recovery','confirm','rollback','harden','unharden','log path','log tail','log follow','monitor','etw','limit-watcher','self-test','version','help')
+        $commands = @('enable','disable','reload','reset','status','show','default','allow','deny','reject','limit','insert','prepend','delete','temporary','learn','cleanup','logging','app','doctor','explain','validate','diff','export','apply','import','snapshot','init','suggest','recovery','confirm','rollback','harden','unharden','log path','log tail','log follow','monitor','etw','limit-watcher','self-test','version','help','advisor','mcp','--dashboard')
         $fields = @('version','enabled','ipv6','logging','appDefault','knownApps','limitSeconds','limitHits','defaults','generation','rules','interfaceType','program','service','createdAt','expiresAt')
         @($commands | Where-Object { $reference -notmatch [regex]::Escape($_) }).Count -eq 0 -and
         @($fields | Where-Object { $reference -notmatch [regex]::Escape($_) }).Count -eq 0 -and

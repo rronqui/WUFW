@@ -4,8 +4,9 @@ Esta é a referência técnica da interface pública do WUFW 1.2.0. Para uma
 introdução operacional, consulte o [README](README.md). Para ajuda no terminal,
 use `wufw help`, `wufw help COMANDO` ou `wufw help all`.
 
-Distribuição, assinatura, empacotamento, publicação e atualização automática
-não fazem parte desta versão.
+Distribuição automatizada (winget/Store), assinatura Authenticode embutida e
+atualização automática não fazem parte desta versão. O repositório inclui
+`pack.ps1` para gerar o zip de release e `SHA256SUMS`.
 
 ## Convenções
 
@@ -60,11 +61,15 @@ As opções globais são reconhecidas em qualquer posição.
 | `--confirm-within N` | Arma rollback em `N` segundos | Intervalo 30–86400; exige `--force` |
 | `--help`, `-h` | Abre ajuda geral ou contextual | `wufw status --help` equivale a `wufw help status` |
 | `--version`, `-version` | Mostra `wufw 1.2.0` | `wufw version` é equivalente |
+| `--dashboard` | Abre o painel web local | Somente leitura; porta padrão 8420 |
+| `--dashboard-port N` | Porta HTTP do painel | 1024–65535; só com `--dashboard` |
+| `--no-open` | Não abre o browser | Só com `--dashboard` |
+| `--ai-endpoint URL` | Endpoint do Consultor nesta sessão | Só com `--dashboard`; não grava `advisor.json` |
 
-`--json` não é aceito por `self-test`, `monitor` e `log follow`, que são teste
-ou fluxos contínuos. A recusa ainda é devolvida como um único envelope JSON.
-Para a agregação do painel em leitura finita e automatizável, use
-`wufw log summary --json`.
+`--json` não é aceito por `self-test`, `monitor`, `log follow`, `mcp` e
+`--dashboard` (teste, fluxos contínuos ou stdout reservado). A recusa ainda é
+devolvida como um único envelope JSON. Para a agregação do painel em leitura
+finita e automatizável, use `wufw log summary --json`.
 
 ## Índice completo de comandos
 
@@ -104,10 +109,12 @@ Para a agregação do painel em leitura finita e automatizável, use
 | `mcp [--privacy summary\|redacted\|full-local]` | Expõe contexto somente leitura via JSON-RPC `stdio` | Leitura; não abre porta |
 | `self-test` | Testa lógica pura | Não muta; não aceita JSON |
 | `version` | Mostra versão | Leitura |
-| `help [TÓPICO]` | Ajuda contextual | Leitura |
+| `help [TÓPICO]` | Ajuda contextual (27 tópicos + `all`) | Leitura |
+| `--dashboard [...]` | Painel web local (flag global, não subcomando) | Leitura; HTTP em localhost |
 
-`help allow`, `help show`, `help snapshot`, `help uninstall` e outros comandos
-são redirecionados ao tópico pertinente. `help all` é deliberadamente longo.
+`help allow`, `help show`, `help snapshot`, `help uninstall`, `help dashboard` e
+outros comandos são redirecionados ao tópico pertinente. `help all` é
+deliberadamente longo.
 
 ## Dashboard, Consultor e MCP
 
@@ -136,6 +143,13 @@ teto: uma chamada de ferramenta não pode ampliá-lo.
 Provedores externos recebem no máximo `redacted`. Valores que o próprio usuário
 escreveu na pergunta podem ser revelados seletivamente para permitir diagnóstico
 preciso, sem liberar os demais identificadores.
+
+Ferramentas MCP (somente leitura): `get_status`, `list_rules`, `get_audit`,
+`get_doctor`, `get_exposure`, `query_traffic`, `query_logs`, `get_history`,
+`get_posture_changes`, `get_alerts`, `get_capabilities`. Recursos:
+`wufw://status`, `wufw://rules`, `wufw://audit`, `wufw://doctor`,
+`wufw://exposure`, `wufw://traffic`, `wufw://history/{24h|7d|30d}`,
+`wufw://posture/{24h|7d|30d}`, `wufw://alerts`, `wufw://capabilities`.
 
 O Consultor permite no máximo uma rodada de ferramentas, com até seis chamadas.
 Cada chamada HTTP ao provedor tem timeout de 30 segundos; a pergunta completa
@@ -792,15 +806,16 @@ inseguro. A opção deixa regras sem administrador até reinstalação.
 | `recovery\TOKEN.json` | Estado de rollback temporizado |
 | `learn\session.json` | Janela e estado da sessão supervisionada |
 | `learn\review.json` | Sugestões, digest e IDs já aplicados |
+| `history\YYYY-MM-DD.jsonl` | Ticks de tráfego do Dashboard (1/min; 30 dias) |
+| `posture\YYYY-MM-DD.jsonl` | Retratos de exposição/postura |
+| `advisor.json` | Endpoint/modelo e chave DPAPI do Consultor |
+| `alerts.json` | Preferências de notificação e quiet hours |
 | `limit\watcher.log` | Diagnóstico do limit watcher |
 | tarefa `wufw-limit-watcher` | Observador SYSTEM de limit |
 | tarefa `wufw-temporary-rules` | Boot/próxima expiração de regra temporária |
 | tarefas `wufw-rollback-*` | Rollbacks SYSTEM |
 | grupo de firewall `wufw` | Regras compiladas |
 | grupo `wufw-limit` | Blocks temporários |
-
-A ACL permite controle total a SYSTEM/Administradores e leitura/execução a
-Users, sem herança. Não apague manifestos de recuperação manualmente.
 
 ## Compatibilidade UFW × WUFW
 
@@ -858,8 +873,8 @@ wufw etw status
 
 | Camada | Cobertura |
 |---|---|
-| `self-test` | Testes puros de parser, endereços, precedência, logs, ETW, IDs, schema v4, expiração/lifecycle, auditoria, aprendizagem, filtros ricos, classificação de tráfego, contexto/redação, contratos MCP e Consultor |
-| `test.ps1` | Testes de parser, ajuda/UX, documentação, timestamps, `log summary`/filtros, contrato JSON-RPC MCP e cenários CLI/dry-run/JSON isolados |
+| `self-test` | ~193 testes puros: parser, endereços, precedência, logs, ETW, IDs, schema v4, expiração/lifecycle, auditoria, aprendizagem, filtros ricos, classificação de tráfego, contexto/redação, contratos MCP e Consultor, histórico/postura/notificações |
+| `test.ps1` | ~91 cenários: parser, ajuda/UX, documentação, timestamps, `log summary`/filtros, contrato JSON-RPC MCP, flags do Dashboard e CLI/dry-run/JSON isolados |
 | `integration-vm.ps1` | 17 etapas destrutivas/reversíveis em VM sem rota padrão |
 
 A integração valida instalação/atualização, ETW com restauração, escopos

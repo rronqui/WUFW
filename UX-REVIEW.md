@@ -14,7 +14,7 @@ explicável e seguro por padrão.
 | Área | Critério de aceite | Implementação 1.2.0 |
 |---|---|---|
 | Descoberta | Usuário encontra uma rota segura sem ler um manual longo | `help` curto, famílias de tarefas e seção “Comece com segurança” |
-| Ajuda contextual | Sintaxe, risco, exemplos e próxima ação junto da tarefa | 26 tópicos, `help COMANDO`, `COMANDO --help` e `help all` |
+| Ajuda contextual | Sintaxe, risco, exemplos e próxima ação junto da tarefa | 27 tópicos, `help COMANDO`, `COMANDO --help` e `help all` |
 | Hierarquia visual | Títulos, alertas, comandos e detalhes distinguíveis | Hierarquia textual com cor opcional, nunca semântica |
 | Acessibilidade | Funcionar sem cor e em saída capturada | suporte a `NO_COLOR`; texto preserva todos os estados |
 | Largura do terminal | Evitar tabelas desenhadas para uma largura fixa | largura adaptativa e colunas essenciais nas visões principais |
@@ -43,7 +43,9 @@ O painel web é a única superfície gráfica do produto e recebeu os mesmos
 critérios da CLI. Duas regras governam o desenho: **nunca afirmar o que não se
 sabe** e **nunca deixar a ausência de dado parecer ausência de tráfego**.
 
-### Arquitetura da informação
+Flags: `--dashboard-port N` (1024–65535, padrão 8420), `--no-open` e
+`--ai-endpoint URL` só são válidas junto de `--dashboard`. A API HTTP é interna
+ao frontend; status/alertas/preferências usam WebSocket.
 
 A primeira versão renderizava oito painéis de peso igual numa grade. Medido em
 1600px: 2926px de página (3 a 4 telas de rolagem) e 22% da área ocupada por
@@ -230,12 +232,14 @@ IDs candidatos/removidos. Nenhuma delas abre prompt quando `--json` está ativo.
 
 ## Verificação contra regressões
 
-`test.ps1` cobre parser, ajuda progressiva, documentação, opções inválidas,
-sugestão de comando, estados inativos/vazios, JSON não interativo e resultados
-estruturados, timestamps multilíngues, ciclo de vida, revisão obsoleta, cleanup
-conservador, `log summary` (JSON e humano) e filtros ricos, sempre com
-`%ProgramData%` temporário. `self-test` valida a lógica pura, incluindo as
-agregações, detecções e a renderização do monitor. Do dashboard, cobre o
+`test.ps1` (~91 cenários) cobre parser, ajuda progressiva, documentação, opções
+inválidas, sugestão de comando, estados inativos/vazios, JSON não interativo e
+resultados estruturados, timestamps multilíngues, ciclo de vida, revisão
+obsoleta, cleanup conservador, `log summary` (JSON e humano), filtros ricos,
+flags do Dashboard e contrato MCP, sempre com `%ProgramData%` temporário.
+`self-test` (~193 casos) valida a lógica pura, incluindo as agregações,
+detecções e a renderização do monitor, além de histórico, postura, notificações,
+contexto/redação e contratos do Consultor/MCP. Do dashboard, cobre o
 contrato de linhas enviadas ao frontend, o recorte por faixa do histórico, a
 poda do dedup de notificações, as horas silenciosas e a leitura em cauda do
 log. A casca visual (foco em diálogos, limpeza de gráficos, estados de erro)

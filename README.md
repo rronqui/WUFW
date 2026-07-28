@@ -1,24 +1,57 @@
 # wufw 1.2.0 — Windows Uncomplicated Firewall
 
+[![Release](https://img.shields.io/github/v/release/rronqui/WUFW?include_prereleases&sort=semver)](https://github.com/rronqui/WUFW/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Front-end transacional para o Windows Defender Firewall com comandos inspirados
 no `ufw`. O projeto busca compatibilidade máxima, mas não promete equivalência
 impossível: o Windows não possui ordem administrativa de regras, `reject` real
 nem o rate limiter do netfilter. Quando uma política não pode ser representada
 com segurança, o wufw avisa e falha fechado.
 
+> **Aviso:** alterar firewall pode cortar RDP/SSH/WinRM. Teste em VM com
+> snapshot ou console local. Em sessão remota, operações restritivas exigem
+> `--accept-lockout-risk` de propósito.
+
+## Início rápido
+
+**Requisitos:** Windows 10/11 (ou Server) com `NetSecurity`, PowerShell 7.2+
+(`pwsh`), terminal **elevado** para qualquer mutação.
+
+```powershell
+# a partir do zip da release ou do clone
+pwsh -File .\install.ps1
+# novo terminal
+wufw self-test
+wufw doctor
+wufw --dry-run allow 443/tcp
+wufw help
+```
+
+Painel local somente leitura:
+
+```powershell
+wufw --dashboard
+```
+
 ## Mapa da documentação
 
 - Este README é o guia operacional e de segurança.
-- [`REFERENCE.md`](REFERENCE.md) é a referência completa de comandos, opções,
-  schemas JSON, arquivos, compatibilidade e solução de problemas.
-- [`UX-REVIEW.md`](UX-REVIEW.md) registra a auditoria completa de UX/UI da CLI,
-  os critérios adotados e as salvaguardas contra regressões.
-- `wufw help` é o índice curto; `wufw help COMANDO` ou `wufw COMANDO --help`
-  abrem ajuda contextual e
-  `wufw help all` imprime toda a referência embarcada.
+- [`REFERENCE.md`](REFERENCE.md) — comandos, opções, schemas JSON, arquivos e troubleshooting.
+- [`UX-REVIEW.md`](UX-REVIEW.md) — auditoria de UX/UI da CLI e do dashboard.
+- [`SECURITY.md`](SECURITY.md) — reporte responsável de vulnerabilidades.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — testes e padrão de PR.
+- `wufw help` / `wufw help COMANDO` / `wufw help all` — ajuda embarcada.
 
-Distribuição pública, assinatura, empacotamento, publicação em gerenciadores e
-atualização automática estão deliberadamente fora do escopo desta versão.
+## O que está fora desta versão
+
+Assinatura Authenticode dos artefatos, publicação em winget/Store e atualização
+automática **não** fazem parte do 1.2.0. O script `pack.ps1` gera o zip de
+release (+ `SHA256SUMS`); assinatura de código é opcional via `-SignThumbprint`.
+
+Os scripts deste repositório podem não estar assinados. Em ambiente corporativo,
+assine `wufw.ps1`, `install.ps1`, `uninstall.ps1` e `dashboard\*.ps1` com um
+certificado confiável e adapte os launchers à política de execução local.
 
 ## Requisitos
 
@@ -29,11 +62,22 @@ atualização automática estão deliberadamente fora do escopo desta versão.
   a consulta `wufw etw status`.
 - Para mudanças de alto risco, prefira VM, snapshot ou console local.
 
-Os scripts distribuídos neste diretório não possuem assinatura Authenticode. Em
-ambiente corporativo, assine `wufw.ps1`, `install.ps1` e `uninstall.ps1` com um
-certificado confiável e adapte os launchers para a política de execução local.
-
 ## Instalação
+
+### Release zip (recomendado)
+
+1. Baixe `wufw-1.2.0.zip` e `SHA256SUMS` em
+   [Releases](https://github.com/rronqui/WUFW/releases).
+2. Confira o hash (`Get-FileHash .\wufw-1.2.0.zip -Algorithm SHA256`).
+3. Extraia e, em PowerShell 7 **elevado**:
+
+```powershell
+.\install.ps1 [-InstallDir CAMINHO] [-NoPath] [-Force] [-WhatIf]
+# ou, no cmd.exe:
+install.cmd [os mesmos parâmetros]
+```
+
+### Clone do repositório
 
 Em PowerShell 7 elevado, na pasta do projeto:
 
@@ -149,6 +193,9 @@ administrador possui console local, snapshot ou outro caminho de recuperação.
 - Dashboard, Consultor e MCP consomem a mesma camada de contexto somente leitura
   para estado, regras, auditoria, diagnóstico, exposição, tráfego, logs,
   histórico, postura, alertas e cobertura de telemetria.
+- `%ProgramData%\wufw\history\` guarda ticks de tráfego (JSONL diário, 30 dias);
+  `posture\` guarda retratos de exposição; `advisor.json` e `alerts.json`
+  guardam configuração do Consultor e preferências de notificação.
 
 O Windows faz `Block` explícito vencer `Allow` e não aceita ordem numérica. Para
 emular “primeira regra que casar”, um bloqueio posterior tem subtraído o escopo
@@ -160,17 +207,26 @@ de permissões anteriores. Se o complemento não existir no modelo do Defender
 
 ```powershell
 wufw --dashboard
+wufw --dashboard --dashboard-port 9090 --no-open
+wufw --dashboard --ai-endpoint http://127.0.0.1:11434/v1
 wufw advisor set --endpoint URL --key CHAVE --model MODELO
 wufw mcp
 wufw mcp --privacy summary
 wufw mcp --privacy full-local
 ```
 
-O Dashboard é local e somente leitura. O Consultor usa ferramentas estruturadas
+O Dashboard é local e somente leitura. O painel tem oito seções — Visão geral,
+Tráfego, Histórico, Regras, Logs, Exposição, Auditoria e Consultor — com
+navegação lateral. Status, tráfego e alertas trafegam por WebSocket; o restante
+usa a API HTTP interna. Porta padrão `8420` (`1024`–`65535`); `--no-open` não
+abre o browser; `--ai-endpoint` sobrescreve o endpoint do Consultor só nesta
+sessão. `--dashboard-port`, `--no-open` e `--ai-endpoint` exigem `--dashboard`.
+
+O Consultor usa ferramentas estruturadas
 para buscar apenas o contexto necessário à pergunta; não recebe um despejo de
 todo o log. Cada resposta informa quais categorias foram consultadas e os
 resultados carregam horário, geração do estado, fonte de telemetria e pontos
-cegos.
+cegos. Sem IA configurada, opera offline com análise determinística.
 
 O servidor MCP usa JSON-RPC por `stdio`: não abre uma porta e não oferece
 ferramentas de mutação. Recursos e ferramentas cobrem as mesmas categorias do
@@ -399,8 +455,9 @@ a revisão, não regras já aplicadas.
 `messages` e `warnings`. Códigos estáveis: `0` sucesso, `1` erro operacional ou
 de validação, `2` opção global malformada e `3` erro de integridade em `doctor`.
 
-`self-test`, `monitor` e `log follow` recusam `--json` porque são teste ou fluxos
-contínuos; até essa recusa é devolvida como um único envelope válido. `show`,
+`self-test`, `monitor`, `log follow`, `mcp` e `--dashboard` recusam `--json`
+porque são teste, fluxos contínuos ou reservam o stdout; até essa recusa é
+devolvida como um único envelope válido. `show`,
 `log tail` e `log summary` possuem resultados estruturados — `log summary` é a
 via recomendada para automação sobre o tráfego. Veja formatos por comando em
 [`REFERENCE.md`](REFERENCE.md#saída-json).
@@ -614,9 +671,10 @@ O autoteste não chama cmdlets mutáveis do firewall. A suíte cobre intervalos,
 endereços, máscaras, parser, validação de ações, precedência, hardening,
 correlação de `limit`, parser do log, filtros ricos, classificação de tráfego,
 agregações e detecções do monitor, ETW, ciclo de vida, auditoria conservadora,
-aprendizagem e renderização. Os 111 testes puros e 61 testes externos usam
-`%ProgramData%` isolado. Caminhos NetSecurity precisam de testes de integração
-em VM Windows com snapshot, incluindo GPO, reboot e sessão remota.
+aprendizagem, contexto/redação, contratos MCP/Consultor e renderização. Há cerca
+de 193 testes puros em `self-test` e cerca de 91 cenários externos em `test.ps1`,
+sempre com `%ProgramData%` isolado. Caminhos NetSecurity precisam de testes de
+integração em VM Windows com snapshot, incluindo GPO, reboot e sessão remota.
 
 O ensaio destrutivo e reversível de integração deve ser executado somente em
 uma VM VirtualBox isolada, sem rota IPv4 padrão e com snapshot já criado:
@@ -636,9 +694,9 @@ auditoria/limpeza. Ao final grava
 
 A validação 1.1.0 executou com sucesso as 16 etapas então existentes em Windows
 11 25H2 pt-BR isolado (a etapa de observabilidade foi adicionada depois e ainda
-não possui execução registrada), além de 77 autotestes internos e 54 testes
-externos da época tanto no host com
-`%ProgramData%` isolado quanto dentro da VM. O relatório confirma desinstalação
+não possui execução registrada). A suíte atual tem 17 etapas de integração e
+cerca de 193 autotestes internos + 91 testes externos no host com
+`%ProgramData%` isolado. O relatório 1.1.0 confirma desinstalação
 e limpeza final, ausência de rota padrão e preservação da sentinela externa.
 GPO/MDM reais, reboot durante rollback e queda deliberada de uma sessão RDP são
 cenários ambientais adicionais recomendados, não alegados como cobertos.
@@ -656,6 +714,8 @@ wufw help temporary
 wufw help learn
 wufw help audit
 wufw help monitor
+wufw help dashboard
+wufw help mcp
 wufw help troubleshooting
 wufw help safety
 ```

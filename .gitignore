@@ -1,1 +1,20 @@
+# Harness / editor local
 .omp/state/
+.claude/
+
+# Build / release output
+dist/
+*.zip
+
+# Lab / machine-local integration dumps (never publish)
+integration-transcript.txt
+integration-result.json
+vm-run-output.txt
+
+# Local secrets and runtime state copies
+**/advisor.json
+**/alerts.json
+**/*.pfx
+**/*.p12
+.env
+.env.*

@@ -8276,19 +8276,11 @@ COMECE COM SEGURANÇA
 
 OPÇÕES GLOBAIS
   As opções podem aparecer antes ou depois do comando.
-  --dry-run              valida e mostra a configuração; não altera firewall/estado
-  --force, -y            pula confirmações comuns (não pula proteção de sessão remota)
-  --accept-lockout-risk  permite operação perigosa em sessão remota; use somente com recuperação
-  --quiet                reduz mensagens informativas
-  --json                 emite um único envelope JSON estável (schemaVersion 1)
-  --fix                  somente doctor; corrige ACL, mpssvc e drift próprios
-  --deep                 somente doctor; auditoria conservadora ampliada
-  --confirm-within SEG   arma rollback automático (30..86400; exige --force)
-  --version, -version    mostra a versão pública do WUFW
-
-  --json não é aceito por self-test, monitor e log follow. O erro ainda é
-  devolvido como um único envelope JSON. Use log tail ou log summary para
-  coleta finita.
+  --dry-run  --force/-y  --accept-lockout-risk  --quiet  --json
+  --fix/--deep (só doctor)  --confirm-within SEG (30..86400; exige --force)
+  --version/-version  --dashboard [--dashboard-port N] [--no-open] [--ai-endpoint URL]
+  --json não é aceito por self-test, monitor, log follow, mcp e --dashboard.
+  A recusa ainda sai como envelope JSON. Use log tail ou log summary para coleta finita.
 
 COMANDOS
   enable | disable | reload | reset
@@ -8309,7 +8301,8 @@ COMANDOS
   recovery list | confirm [TOKEN] | rollback [TOKEN]
   harden incoming|outgoing|all | unharden [direção]
   log path|tail|follow|summary | monitor | etw status|enable|disable
-  self-test | version | limit-watcher status|install|remove
+  advisor set|show|clear | mcp [--privacy ...] | limit-watcher status|install|remove
+  self-test | version
 
 Use 'wufw help all' para a referência completa.
 "@
@@ -8325,10 +8318,16 @@ OPÇÕES GLOBAIS E CONFIRMAÇÕES
   --deep                 somente doctor; amplia auditoria sem limpar regras
   --confirm-within N     rollback em 30..86400 s; exige --force
   --version, -version    versão; 'wufw version' também funciona
+  --dashboard            abre o painel web local somente leitura (porta 8420)
+  --dashboard-port N     1024..65535; só com --dashboard
+  --no-open              não abre o browser; só com --dashboard
+  --ai-endpoint URL      sobrescreve o endpoint do Consultor nesta sessão
 
   Opções são reconhecidas em qualquer posição. --force não substitui
-  --accept-lockout-risk. --dry-run não arma rollback nem grava estado. Antes de
-  uma mudança remota use: doctor, snapshot, --dry-run e --confirm-within.
+  --accept-lockout-risk. --dry-run não arma rollback nem grava estado.
+  --dashboard-port, --no-open e --ai-endpoint exigem --dashboard.
+  --json não é aceito por self-test, monitor, log follow, mcp e --dashboard.
+  Antes de uma mudança remota use: doctor, snapshot, --dry-run e --confirm-within.
 "@
         rules = @"
 REGRAS
@@ -8547,8 +8546,8 @@ SAÍDA JSON
 
   data é estruturado em status, show, doctor, explain, validate, diff, export,
   apply/import, snapshot, init, suggest, learn, temporary, cleanup, recovery,
-  confirm/rollback, log path, log tail, log summary e harden.
-  self-test, monitor e log follow recusam --json por serem teste/fluxos contínuos;
+  confirm/rollback, log path, log tail, log summary, harden, advisor e etw.
+  self-test, monitor, log follow, mcp e --dashboard recusam --json;
   a recusa ainda sai como envelope JSON válido. Códigos: 0 sucesso, 1 erro
   operacional/validação, 2 opção global malformada, 3 erro doctor.
 "@
@@ -8826,13 +8825,14 @@ SOLUÇÃO DE PROBLEMAS
 "@
         testing = @"
 TESTES E ESCOPO VALIDADO
-  wufw self-test            lógica pura; não aceita --json
-  .\test.ps1                parser + 77 testes internos + cenários CLI isolados
+  wufw self-test            lógica pura (~193 casos); não aceita --json
+  .\test.ps1                parser + self-test + ~91 cenários CLI isolados
   .\integration-vm.ps1 -IUnderstandThisChangesFirewall
 
   A integração destrutiva recusa host físico e rota IPv4 padrão. Ela valida em
-  VM: instalação/atualização, ETW com restauração, escopos nativos, JSON/IDs,
-  configuração/snapshots, enable/disable, explain, rollback/confirm, hardening,
+  VM 17 etapas: instalação/atualização, ETW com restauração, escopos nativos,
+  JSON/IDs, configuração/snapshots, enable/disable, temporárias, aprendizagem,
+  observabilidade, auditoria/limpeza, explain, rollback/confirm, hardening,
   limit, reset, desinstalação, baseline e preservação de regra externa.
   GPO/MDM reais, reboot durante rollback e perda deliberada de RDP continuam
   cenários ambientais recomendados; não são alegados como executados pela suíte.
@@ -8862,42 +8862,47 @@ SEGURANÇA E LIMITAÇÕES INERENTES
 DASHBOARD WEB
   wufw --dashboard [--dashboard-port N] [--no-open] [--ai-endpoint URL]
 
-  Abre um painel web em http://localhost:8420 com:
-  - Trafego em tempo real (mesmas 6 visoes do monitor)
-  - Historico de trafego (24h/7d/30d)
-  - Alertas e deteccoes com notificacoes Windows
-  - Auditoria visual (doctor --deep)
-  - Explorador de logs com filtros
-  - Consultor: perguntas em linguagem natural, sugestoes de comandos
+  Painel local em http://localhost:8420 (porta 1024..65535). Somente leitura:
+  mutações continuam na CLI com --dry-run, confirmação, snapshot e rollback.
+  Seções: Visão geral, Tráfego, Histórico, Regras, Logs, Exposição, Auditoria
+  e Consultor. Status, tráfego e alertas via WebSocket; regras/logs/histórico
+  via API HTTP interna (não é contrato público estável).
 
-  O dashboard e somente leitura para o firewall. Mutacoes continuam na CLI.
-  O Consultor sugere comandos; nunca executa.
+  Exposição cruza listeners com a política de entrada. Uma porta só conta como
+  exposta se for alcançável pela rede e permitida pelo firewall. Histórico grava
+  um tick por minuto (24h/7d/30d) e colapsa alertas em episódios com duração.
+  Tráfego detecta saídas com cadência regular sem rotular como ataque.
 
-  Configuracao do Consultor IA (opcional):
-    wufw advisor set --endpoint http://localhost:11434/v1 --key sk-...
+  Notificações Windows (alerts.json): portscan/bruteforce ativos por padrão;
+  origem externa nova desligada; quiet hours 23:00-07:00 locais; cooldown 5 min.
+
+  Consultor:
+    wufw advisor set --endpoint URL --key CHAVE [--model NOME]
     wufw advisor show
     wufw advisor clear
-
-  Sem configuracao IA, o Consultor opera offline com analise deterministica.
+  Offline determinístico sem IA; LLM opcional com ferramentas de contexto,
+  timeout 30s por chamada e orçamento 50s por pergunta. No painel, cada consulta
+  roda em processo isolado (máx. 2 simultâneas, 10/min). O Consultor sugere
+  comandos e nunca os executa. Detalhes: README e REFERENCE.
 "@
         mcp = @"
 MCP SERVER SOMENTE LEITURA
   wufw mcp [--privacy summary|redacted|full-local]
 
-  Inicia um servidor Model Context Protocol por stdio. Nao abre porta TCP e
-  nunca cria, altera ou remove regras. Disponibiliza ao cliente MCP:
-  - status, regras, auditoria e doctor
-  - exposicao, listeners e processos
-  - trafego, logs e historico
-  - mudancas de postura, alertas, cobertura e pontos cegos
+  Servidor Model Context Protocol por stdio. Não abre porta TCP e nunca cria,
+  altera ou remove regras. --json é recusado: stdout pertence ao JSON-RPC.
 
-  PRIVACIDADE
-    summary      somente contagens e agregacoes
-    redacted     padrao; pseudonimiza IPs, hosts e caminhos
-    full-local   dados integrais; use somente com cliente/LLM local confiavel
+  Ferramentas: get_status, list_rules, get_audit, get_doctor, get_exposure,
+  query_traffic, query_logs, get_history, get_posture_changes, get_alerts,
+  get_capabilities. Recursos wufw://status|rules|audit|doctor|exposure|traffic|
+  history/{range}|posture/{range}|alerts|capabilities (range: 24h|7d|30d).
 
-  O nivel e um teto do servidor: uma ferramenta nunca pode elevar a privacidade
-  acima do modo escolhido no arranque. stdout pertence exclusivamente ao MCP.
+  PRIVACIDADE (teto do servidor; ferramenta não eleva):
+    summary      somente contagens e agregações
+    redacted     padrão; pseudonimiza IPs, hosts e caminhos
+    full-local   dados integrais; use só com cliente/LLM local confiável
+
+  Compartilha a mesma camada de contexto do Dashboard e do Consultor.
 "@
     }
     $key = $Topic.ToLowerInvariant()
