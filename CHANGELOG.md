@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.1](https://github.com/rronqui/WUFW/compare/v1.3.0...v1.3.1) (2026-08-06)
+
+
+### Bug Fixes
+
+* manifesto de versão para o tooling do ship ([#5](https://github.com/rronqui/WUFW/issues/5)) ([72f0d07](https://github.com/rronqui/WUFW/commit/72f0d0764b3a8701aacae9be556de13bc56cf4a3)), closes [#4](https://github.com/rronqui/WUFW/issues/4)
+
 ## [1.3.0](https://github.com/rronqui/WUFW/compare/v1.2.0...v1.3.0) (2026-08-06)
 
 

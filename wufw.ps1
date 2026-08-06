@@ -34,7 +34,7 @@ param(
 # CONSTANTES E CAMINHOS
 # ---------------------------------------------------------------------------
 
-$script:WufwVersion   = '1.3.0' # x-release-please-version
+$script:WufwVersion   = '1.3.1' # x-release-please-version
 $script:StateVersion  = 4
 $script:Root          = Join-Path $env:ProgramData 'wufw'
 $script:StatePath     = Join-Path $script:Root 'state.json'
