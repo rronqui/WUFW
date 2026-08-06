@@ -46,7 +46,7 @@ wufw --dashboard
 ## O que está fora desta versão
 
 Assinatura Authenticode dos artefatos, publicação em winget/Store e atualização
-automática **não** fazem parte do 1.2.0. O script `pack.ps1` gera o zip de
+automática **não** fazem parte desta versão. O script `pack.ps1` gera o zip de
 release (+ `SHA256SUMS`); assinatura de código é opcional via `-SignThumbprint`.
 
 Os scripts deste repositório podem não estar assinados. Em ambiente corporativo,
@@ -692,9 +692,9 @@ WFP reais, filtros ricos, alerta de varredura e direção do `suggest`) e
 auditoria/limpeza. Ao final grava
 `integration-result.json` e `integration-transcript.txt` ao lado do script.
 
-A versão pública atual é **1.2.0** (17 etapas de integração no script, cerca de
-193 autotestes internos e 91 testes externos no host com `%ProgramData%`
-isolado). A última execução registrada da VM de integração foi feita sobre o
+A integração cobre **17 etapas** no script e cerca de
+193 autotestes internos e 96 testes externos no host com `%ProgramData%`
+isolado. A última execução registrada da VM de integração foi feita sobre o
 build **1.1.0** (16 etapas então existentes) em Windows 11 25H2 pt-BR isolado e
 confirmou desinstalação/limpeza final, ausência de rota padrão e preservação da
 sentinela externa; a 17ª etapa (observabilidade) entrou depois e ainda não tem
