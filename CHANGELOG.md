@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.2](https://github.com/rronqui/WUFW/compare/v1.3.1...v1.3.2) (2026-08-06)
+
+
+### Bug Fixes
+
+* remover UX-REVIEW.md e referências ao arquivo ([#11](https://github.com/rronqui/WUFW/issues/11)) ([#12](https://github.com/rronqui/WUFW/issues/12)) ([1d636f1](https://github.com/rronqui/WUFW/commit/1d636f1e76a04d105c7b0acc79f301f83e2e0780))
+
 ## [1.3.1](https://github.com/rronqui/WUFW/compare/v1.3.0...v1.3.1) (2026-08-06)
 
 

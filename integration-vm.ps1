@@ -105,7 +105,7 @@ try {
         Assert-Integration (Test-Path -LiteralPath (Join-Path $installDir $name)) "arquivo instalado ausente: $name"
     }
     $installedVersion = (& $pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File $installedScript --version | Out-String).Trim()
-    Assert-Integration ($LASTEXITCODE -eq 0 -and $installedVersion -eq 'wufw 1.3.1') "versão instalada inesperada: $installedVersion" # x-release-please-version
+    Assert-Integration ($LASTEXITCODE -eq 0 -and $installedVersion -eq 'wufw 1.3.2') "versão instalada inesperada: $installedVersion" # x-release-please-version
 
     Write-Step 'Autoteste instalado'
     Invoke-InstalledWufw 'self-test'
