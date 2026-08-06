@@ -213,6 +213,28 @@ try {
         $cli = (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --version | Out-String).Trim()
         $txt -and $cli -eq "wufw $txt"
     }
+    Test-Check 'docs não mencionam a versão atual sem marker do release-please' {
+        # Duplicatas manuais de versão envelhecem a cada release e confundem.
+        # A versão atual só pode aparecer em linha marcada com
+        # x-release-please-version (mantida pelo release-please). CHANGELOG,
+        # UX-REVIEW e os próprios testes ficam fora da varredura por serem
+        # registros históricos ou expectações.
+        $cli = (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --version | Out-String).Trim()
+        $ver = ($cli -replace '^wufw\s+', '').Trim()
+        $offenders = @()
+        foreach ($doc in @('README.md', 'REFERENCE.md', 'SECURITY.md', 'wufw.ps1')) {
+            $path = Join-Path $root $doc
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            $lineNo = 0
+            foreach ($line in ([IO.File]::ReadAllLines($path, [Text.Encoding]::UTF8))) {
+                $lineNo++
+                if ($line.Contains('x-release-please-version')) { continue }
+                if ($line.Contains($ver)) { $offenders += "${doc}:${lineNo}" }
+            }
+        }
+        if (@($offenders).Count -gt 0) { Write-Host ("  sem marker: " + ($offenders -join ', ')) -ForegroundColor Yellow }
+        @($offenders).Count -eq 0
+    }
     Test-Check 'opção global malformada usa código 2 e JSON válido' {
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --confirm-within abc enable | Out-String
         $obj = $raw | ConvertFrom-Json

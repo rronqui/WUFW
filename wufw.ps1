@@ -8540,9 +8540,9 @@ SAÍDA JSON
     data (resultado do comando), messages[] e warnings[].
 
   Exemplo:
-    {"schemaVersion":1,"tool":"wufw","version":"1.2.0",
+    {"schemaVersion":1,"tool":"wufw","version":"X.Y.Z",
      "command":"version","ok":true,"exitCode":0,
-     "data":{"version":"1.2.0"},"messages":[],"warnings":[]}
+     "data":{"version":"X.Y.Z"},"messages":[],"warnings":[]}
 
   data é estruturado em status, show, doctor, explain, validate, diff, export,
   apply/import, snapshot, init, suggest, learn, temporary, cleanup, recovery,

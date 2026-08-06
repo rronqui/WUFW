@@ -451,11 +451,11 @@ Apply/restore usam commit por geração e gravação atômica.
 {
   "schemaVersion": 1,
   "tool": "wufw",
-  "version": "1.2.0",
+  "version": "X.Y.Z",
   "command": "version",
   "ok": true,
   "exitCode": 0,
-  "data": { "version": "1.2.0" },
+  "data": { "version": "X.Y.Z" },
   "messages": [],
   "warnings": []
 }
@@ -883,8 +883,8 @@ rollback/confirm, hardening, limit, reset, desinstalação, baseline e regra
 externa sentinela, regra temporária/tarefa SYSTEM/expiração real, aprendizagem
 com log sintético, observabilidade (`log summary` sintético e com eventos WFP
 reais, filtros ricos, alerta de varredura e direção do `suggest`) e
-auditoria/limpeza conservadora. A versão pública atual é **1.2.0** (17 etapas no
-script). A última execução registrada da VM foi sobre o build **1.1.0** (16
+auditoria/limpeza conservadora. A integração cobre **17 etapas** no script.
+A última execução registrada da VM foi sobre o build **1.1.0** (16
 etapas então existentes) em Windows 11 25H2 pt-BR isolado e confirmou limpeza
 final; a etapa de observabilidade foi adicionada depois e ainda não possui
 execução registrada. GPO/MDM reais, reboot durante rollback e queda deliberada

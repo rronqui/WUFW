@@ -9,10 +9,10 @@ alterar a superfície de ataque do host.
 
 ## Versões suportadas
 
-| Versão | Suporte de segurança |
-|---|---|
-| 1.2.x | Ativo |
-| < 1.2 | Sem correções; atualize para a release atual |
+Recebe correções de segurança a **série minor mais recente** publicada nos
+[Releases](https://github.com/rronqui/WUFW/releases) (a versão instalada se
+vê com `wufw --version`). Séries anteriores não recebem correções — atualize
+para a release atual.
 
 ## Como reportar
 
