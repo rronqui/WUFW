@@ -1,4 +1,4 @@
-# wufw 1.3.1 — Windows Uncomplicated Firewall <!-- x-release-please-version -->
+# wufw 1.3.2 — Windows Uncomplicated Firewall <!-- x-release-please-version -->
 
 [![Release](https://img.shields.io/github/v/release/rronqui/WUFW?include_prereleases&sort=semver)](https://github.com/rronqui/WUFW/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -65,9 +65,9 @@ certificado confiável e adapte os launchers à política de execução local.
 
 ### Release zip (recomendado)
 
-1. Baixe `wufw-1.3.1.zip` e `SHA256SUMS` em <!-- x-release-please-version -->
+1. Baixe `wufw-1.3.2.zip` e `SHA256SUMS` em <!-- x-release-please-version -->
    [Releases](https://github.com/rronqui/WUFW/releases).
-2. Confira o hash (`Get-FileHash .\wufw-1.3.1.zip -Algorithm SHA256`). <!-- x-release-please-version -->
+2. Confira o hash (`Get-FileHash .\wufw-1.3.2.zip -Algorithm SHA256`). <!-- x-release-please-version -->
 3. Extraia e, em PowerShell 7 **elevado**:
 
 ```powershell
