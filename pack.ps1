@@ -55,7 +55,7 @@ $files = @(
     'install.ps1', 'install.cmd',
     'uninstall.ps1', 'uninstall.cmd',
     'LICENSE', 'README.md', 'REFERENCE.md', 'UX-REVIEW.md',
-    'SECURITY.md', 'CONTRIBUTING.md'
+    'SECURITY.md', 'CONTRIBUTING.md', 'version.txt'
 )
 foreach ($name in $files) {
     $src = Join-Path $root $name

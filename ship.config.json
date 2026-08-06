@@ -1,0 +1,7 @@
+{
+  "dbPath": null,
+  "buildCommand": null,
+  "stopCommand": null,
+  "startCommand": null,
+  "versionCheckUrl": "http://localhost:8420"
+}

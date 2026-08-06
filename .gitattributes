@@ -1,0 +1,2 @@
+# Hooks são scripts sh: precisam de LF mesmo em checkout com autocrlf=true.
+.githooks/* text eol=lf
