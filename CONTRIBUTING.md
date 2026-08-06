@@ -29,8 +29,7 @@ pwsh -File .\integration-vm.ps1 -IUnderstandThisChangesFirewall
 1. **Correção de bug:** reproduza, corrija na origem, mantenha ou acrescente
    cobertura em `self-test` / `test.ps1` quando o contrato for observável.
 2. **Feature:** atualize ajuda embarcada (`Show-WufwHelp`), `README.md` e
-   `REFERENCE.md` no mesmo PR. Se afetar UX da CLI/painel, anote em
-   `UX-REVIEW.md`.
+   `REFERENCE.md` no mesmo PR.
 3. **Dashboard/MCP/Consultor:** nenhuma rota ou ferramenta de mutação de
    firewall. Privacidade `redacted` permanece o teto para LLM externa.
 4. **Não** commitar: `dist/`, transcripts de lab, `advisor.json`, certificados,

@@ -42,9 +42,6 @@ atualização automática não fazem parte desta versão. O repositório inclui
   exibem progresso somente em console interativo. Cancelamentos informam que
   nenhuma alteração foi realizada.
 
-A matriz completa da auditoria e seus critérios de aceite está em
-[`UX-REVIEW.md`](UX-REVIEW.md).
-
 ## Opções globais
 
 As opções globais são reconhecidas em qualquer posição.

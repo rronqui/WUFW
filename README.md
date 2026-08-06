@@ -38,7 +38,6 @@ wufw --dashboard
 
 - Este README é o guia operacional e de segurança.
 - [`REFERENCE.md`](REFERENCE.md) — comandos, opções, schemas JSON, arquivos e troubleshooting.
-- [`UX-REVIEW.md`](UX-REVIEW.md) — auditoria de UX/UI da CLI e do dashboard.
 - [`SECURITY.md`](SECURITY.md) — reporte responsável de vulnerabilidades.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — testes e padrão de PR.
 - `wufw help` / `wufw help COMANDO` / `wufw help all` — ajuda embarcada.
