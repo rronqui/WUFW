@@ -9,7 +9,8 @@
         { "type": "generic", "path": "test.ps1" },
         { "type": "generic", "path": "integration-vm.ps1" },
         { "type": "generic", "path": "README.md" },
-        { "type": "generic", "path": "REFERENCE.md" }
+        { "type": "generic", "path": "REFERENCE.md" },
+        { "type": "json", "path": "package.json", "jsonpath": "$.version" }
       ]
     }
   }
