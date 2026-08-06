@@ -216,8 +216,8 @@ try {
     Test-Check 'docs não mencionam a versão atual sem marker do release-please' {
         # Duplicatas manuais de versão envelhecem a cada release e confundem.
         # A versão atual só pode aparecer em linha marcada com
-        # x-release-please-version (mantida pelo release-please). CHANGELOG,
-        # UX-REVIEW e os próprios testes ficam fora da varredura por serem
+        # x-release-please-version (mantida pelo release-please). CHANGELOG
+        # e os próprios testes ficam fora da varredura por serem
         # registros históricos ou expectações.
         $cli = (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --version | Out-String).Trim()
         $ver = ($cli -replace '^wufw\s+', '').Trim()
@@ -577,15 +577,6 @@ try {
         $installer -match 'Validando o pacote em ambiente temporário' -and
         $installer -match 'Validação interna: aprovada' -and
         $installer -match '\$selfTestOutput' -and $installer -notmatch 'self-test\s*\|\s*Out-Host'
-    }
-    Test-Check 'auditoria UX documenta critérios, automação e limites' {
-        $ux = Get-Content -LiteralPath (Join-Path $root 'UX-REVIEW.md') -Raw -Encoding UTF8
-        $ux -match 'Resultado da auditoria' -and $ux -match 'Acessibilidade' -and
-        $ux -match 'Não interatividade' -and $ux -match 'Limites deliberados' -and
-        $ux -match 'Verificação contra regressões' -and
-        # A regra das DUAS condições é o que separa exposição real de alarme
-        # falso; se sair do doc, sai também o critério que o painel aplica.
-        $ux -match 'Exposição' -and $ux -match 'as duas condições'
     }
     Test-Check 'wufw --dashboard --json retorna erro envelope' {
         $out = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --dashboard 2>&1 | Out-String

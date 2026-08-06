@@ -54,7 +54,7 @@ $files = @(
     'wufw.ps1', 'wufw.cmd',
     'install.ps1', 'install.cmd',
     'uninstall.ps1', 'uninstall.cmd',
-    'LICENSE', 'README.md', 'REFERENCE.md', 'UX-REVIEW.md',
+    'LICENSE', 'README.md', 'REFERENCE.md',
     'SECURITY.md', 'CONTRIBUTING.md', 'version.txt'
 )
 foreach ($name in $files) {
