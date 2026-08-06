@@ -1,5 +1,5 @@
 # Harness / editor local
-.omp/state/
+.omp/
 .claude/
 
 # Build / release output
@@ -18,3 +18,4 @@ vm-run-output.txt
 **/*.p12
 .env
 .env.*
+!.env.example
