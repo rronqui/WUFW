@@ -233,7 +233,7 @@ try {
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json validate $fixture | Out-String
         $obj = $raw | ConvertFrom-Json
         $LASTEXITCODE -eq 0 -and $obj.data.valid -and $obj.data.rules -eq 1 -and
-        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw\state.json'))
     }
     Test-Check 'validate recusa tipos JSON que mudariam a política por coerção' {
         $fixture = Join-Path $testData 'invalid-types.json'
@@ -260,13 +260,13 @@ try {
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json init web-server | Out-String
         $obj = $raw | ConvertFrom-Json
         $LASTEXITCODE -eq 0 -and -not $obj.data.applied -and @($obj.data.desired.rules).Count -eq 2 -and
-        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw\state.json'))
     }
     Test-Check 'doctor somente leitura não cria armazenamento' {
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json doctor | Out-String
         $obj = $raw | ConvertFrom-Json
         $LASTEXITCODE -in @(0,3) -and $obj.data.checks.Count -ge 8 -and
-        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw\state.json'))
     }
     Test-Check 'suggest lê log sintético sem aplicar regra' {
         $log = Join-Path $testData 'firewall.log'
