@@ -1,6 +1,6 @@
-# WUFW 1.2.0 — referência completa
+# WUFW 1.2.0 — referência completa <!-- x-release-please-version -->
 
-Esta é a referência técnica da interface pública do WUFW 1.2.0. Para uma
+Esta é a referência técnica da interface pública do WUFW 1.2.0. Para uma <!-- x-release-please-version -->
 introdução operacional, consulte o [README](README.md). Para ajuda no terminal,
 use `wufw help`, `wufw help COMANDO` ou `wufw help all`.
 
@@ -60,7 +60,7 @@ As opções globais são reconhecidas em qualquer posição.
 | `--deep` | Amplia a auditoria do `doctor` | Somente leitura; inválido com outro comando |
 | `--confirm-within N` | Arma rollback em `N` segundos | Intervalo 30–86400; exige `--force` |
 | `--help`, `-h` | Abre ajuda geral ou contextual | `wufw status --help` equivale a `wufw help status` |
-| `--version`, `-version` | Mostra `wufw 1.2.0` | `wufw version` é equivalente |
+| `--version`, `-version` | Mostra `wufw 1.2.0` | `wufw version` é equivalente | <!-- x-release-please-version -->
 | `--dashboard` | Abre o painel web local | Somente leitura; porta padrão 8420 |
 | `--dashboard-port N` | Porta HTTP do painel | 1024–65535; só com `--dashboard` |
 | `--no-open` | Não abre o browser | Só com `--dashboard` |

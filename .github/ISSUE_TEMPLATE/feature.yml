@@ -1,0 +1,24 @@
+name: Feature
+description: Pedido de nova capacidade no WUFW
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema ou necessidade
+      description: O que você precisa fazer hoje que o WUFW não resolve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposta
+      description: Comportamento desejado (CLI ou dashboard), com exemplo de comando quando aplicável.
+    validations:
+      required: true
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Contrato de segurança
+      options:
+        - label: "Entendo o contrato: falha fechada, mutações explícitas, Dashboard/MCP somente leitura"

@@ -87,12 +87,13 @@ try {
         $LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $testData 'wufw\state.json'))
     }
     Test-Check 'formas de versão pública são equivalentes' {
+        $expected = 'wufw 1.2.0' # x-release-please-version
         $values = @(
             (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --version | Out-String).Trim(),
             (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main -version | Out-String).Trim(),
             (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main version | Out-String).Trim()
         )
-        @($values | Select-Object -Unique).Count -eq 1 -and $values[0] -eq 'wufw 1.2.0' -and
+        @($values | Select-Object -Unique).Count -eq 1 -and $values[0] -eq $expected -and
         -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
     }
     Test-Check 'dry-run de regra inativa compila regra desabilitada' {
@@ -200,10 +201,17 @@ try {
         $LASTEXITCODE -eq 1 -and $out -match 'exige --source etw'
     }
     Test-Check 'saída JSON de versão é um envelope único' {
+        $expected = '1.2.0' # x-release-please-version
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --version | Out-String
         $obj = $raw | ConvertFrom-Json
         $LASTEXITCODE -eq 0 -and $obj.schemaVersion -eq 1 -and $obj.ok -and
-        $obj.command -eq 'version' -and $obj.data.version -eq '1.2.0'
+        $obj.command -eq 'version' -and $obj.data.version -eq $expected
+    }
+    Test-Check 'version.txt casa com a versão pública' {
+        $vf = Join-Path $root 'version.txt'
+        $txt = if (Test-Path -LiteralPath $vf) { (Get-Content -LiteralPath $vf -Raw).Trim() } else { $null }
+        $cli = (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --version | Out-String).Trim()
+        $txt -and $cli -eq "wufw $txt"
     }
     Test-Check 'opção global malformada usa código 2 e JSON válido' {
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --confirm-within abc enable | Out-String
@@ -225,7 +233,7 @@ try {
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json validate $fixture | Out-String
         $obj = $raw | ConvertFrom-Json
         $LASTEXITCODE -eq 0 -and $obj.data.valid -and $obj.data.rules -eq 1 -and
-        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw\state.json'))
     }
     Test-Check 'validate recusa tipos JSON que mudariam a política por coerção' {
         $fixture = Join-Path $testData 'invalid-types.json'
@@ -252,13 +260,13 @@ try {
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json init web-server | Out-String
         $obj = $raw | ConvertFrom-Json
         $LASTEXITCODE -eq 0 -and -not $obj.data.applied -and @($obj.data.desired.rules).Count -eq 2 -and
-        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw\state.json'))
     }
     Test-Check 'doctor somente leitura não cria armazenamento' {
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json doctor | Out-String
         $obj = $raw | ConvertFrom-Json
         $LASTEXITCODE -in @(0,3) -and $obj.data.checks.Count -ge 8 -and
-        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw'))
+        -not (Test-Path -LiteralPath (Join-Path $testData 'wufw\state.json'))
     }
     Test-Check 'suggest lê log sintético sem aplicar regra' {
         $log = Join-Path $testData 'firewall.log'

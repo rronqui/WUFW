@@ -1,4 +1,4 @@
-# wufw 1.2.0 — Windows Uncomplicated Firewall
+# wufw 1.2.0 — Windows Uncomplicated Firewall <!-- x-release-please-version -->
 
 [![Release](https://img.shields.io/github/v/release/rronqui/WUFW?include_prereleases&sort=semver)](https://github.com/rronqui/WUFW/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -66,9 +66,9 @@ certificado confiável e adapte os launchers à política de execução local.
 
 ### Release zip (recomendado)
 
-1. Baixe `wufw-1.2.0.zip` e `SHA256SUMS` em
+1. Baixe `wufw-1.2.0.zip` e `SHA256SUMS` em <!-- x-release-please-version -->
    [Releases](https://github.com/rronqui/WUFW/releases).
-2. Confira o hash (`Get-FileHash .\wufw-1.2.0.zip -Algorithm SHA256`).
+2. Confira o hash (`Get-FileHash .\wufw-1.2.0.zip -Algorithm SHA256`). <!-- x-release-please-version -->
 3. Extraia e, em PowerShell 7 **elevado**:
 
 ```powershell
@@ -724,3 +724,44 @@ wufw help safety
 Aliases contextuais tornam a descoberta direta: `wufw help allow` abre regras,
 `wufw help show` abre relatórios e `wufw help uninstall` abre instalação e
 desinstalação. Um tópico inválido informa como voltar ao índice.
+
+## Releases e versionamento
+
+O WUFW segue [Semantic Versioning](https://semver.org/): **major** para
+mudança incompatível (formato de estado, contratos da CLI/JSON/API), **minor**
+para capacidade nova compatível, **patch** para correção. O número nunca é
+editado à mão — a fonte única é `$script:WufwVersion` em `wufw.ps1` (espelhada
+em `version.txt`), mantida automaticamente.
+
+**Fluxo de mudança (obrigatório):**
+
+1. Abra uma [issue](https://github.com/rronqui/WUFW/issues) (template bug ou
+   feature).
+2. Crie a branch a partir da `main` atualizada: `fix/#N-descricao` ou
+   `feat/#N-descricao` (N = número da issue).
+3. Commits em [Conventional Commits](https://www.conventionalcommits.org/):
+   `fix:` → patch, `feat:` → minor, `!` ou `BREAKING CHANGE:` → major. O hook
+   `commit-msg` valida o título localmente.
+4. Push da branch e PR com `Closes #N` no corpo. O CI (`quality`) roda parser,
+   self-test e suíte externa; a branch `main` é protegida por ruleset (sem push
+   direto, PR obrigatório).
+5. Merge por squash quando o CI estiver verde.
+
+**Como o release sai:** o [release-please](https://github.com/googleapis/release-please-action)
+lê os commits Convencionais desde a última tag e mantém um PR permanente que
+atualiza `CHANGELOG.md`, `version.txt`, `.release-please-manifest.json` e as
+linhas marcadas com `x-release-please-version`. Quando decidir lançar, mergue
+esse PR; o merge cria a tag `vX.Y.Z` e a GitHub Release automaticamente. A
+cadência é decisão humana — o PR de release nunca é mesclado por automação.
+O secret `RELEASE_PLEASE_TOKEN` existe porque PRs criados com `GITHUB_TOKEN`
+não disparam outros workflows (o CI jamais rodaria no PR de release).
+
+**Hooks locais:** após clonar, rode `pwsh -File .\setup-hooks.ps1`. Instala
+`commit-msg` e `pre-push` (bloqueia push direto na `main`; bypass de
+emergência: `git push --no-verify`).
+
+**Atualizar instalação local após release:** baixe o novo zip na página de
+[Releases](https://github.com/rronqui/WUFW/releases), confira o SHA256 e rode
+`install.ps1` novamente (idempotente; preserva estado em `%ProgramData%\wufw`
+— faça backup desse diretório antes de releases que migrem dados; migrações de
+estado são sempre forward-only).

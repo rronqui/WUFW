@@ -1082,7 +1082,10 @@ function Invoke-WufwDashboardRoute {
             $indexPath = Join-Path $PublicDir 'index.html'
             if (Test-Path -LiteralPath $indexPath) {
                 $response.ContentType = 'text/html; charset=utf-8'
-                $bytes = [IO.File]::ReadAllBytes($indexPath)
+                # A versão vem da fonte única ($script:WufwVersion, wufw.ps1) e é
+                # injetada no serve: sem build e sem segunda cópia para manter.
+                $html = [IO.File]::ReadAllText($indexPath, [Text.Encoding]::UTF8).Replace('{{WUFW_VERSION}}', $script:WufwVersion)
+                $bytes = [Text.Encoding]::UTF8.GetBytes($html)
                 $response.ContentLength64 = $bytes.Length
                 $response.OutputStream.Write($bytes, 0, $bytes.Length)
             }

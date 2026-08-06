@@ -1,0 +1,62 @@
+name: quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Cancela runs obsoletos do mesmo ref (ex.: force-push no PR).
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # O nome do job é o contexto que o ruleset da branch default exige.
+  quality:
+    name: quality
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: PowerShell presente e versão mínima
+        run: |
+          $v = $PSVersionTable.PSVersion
+          Write-Host "PowerShell $v"
+          if ($v -lt [version]'7.2') { throw "PowerShell 7.2+ obrigatório" }
+        shell: pwsh
+
+      - name: Parser + self-test interno
+        run: pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\wufw.ps1 self-test
+        shell: pwsh
+
+      - name: Suíte externa (test.ps1, %ProgramData% isolado)
+        run: pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\test.ps1
+        shell: pwsh
+
+      - name: Hooks locais (sintaxe)
+        run: |
+          # Hooks são sh; valida que não têm CRLF (quebrariam no git) e
+          # exercita os dois com entradas reais.
+          foreach ($h in @('.githooks/commit-msg', '.githooks/pre-push')) {
+            $bytes = [IO.File]::ReadAllBytes($h)
+            for ($i = 0; $i -lt $bytes.Length - 1; $i++) {
+              if ($bytes[$i] -eq 13 -and $bytes[$i + 1] -eq 10) { throw "$h contém CRLF" }
+            }
+          }
+          $tmpMsg = Join-Path $env:RUNNER_TEMP 'commit-msg.txt'
+          [IO.File]::WriteAllText($tmpMsg, "feat: exemplo valido`n")
+          bash .githooks/commit-msg $tmpMsg
+          if ($LASTEXITCODE -ne 0) { throw "commit-msg rejeitou mensagem válida" }
+          [IO.File]::WriteAllText($tmpMsg, "mensagem sem tipo`n")
+          bash .githooks/commit-msg $tmpMsg
+          if ($LASTEXITCODE -eq 0) { throw "commit-msg aceitou mensagem inválida" }
+          $refs = "refs/heads/main 0000000000000000000000000000000000000000 refs/heads/main 0000000000000000000000000000000000000000`n"
+          $refs | bash .githooks/pre-push
+          if ($LASTEXITCODE -eq 0) { throw "pre-push aceitou push direto na main" }
+          $refs = "refs/heads/feat/1-x 0000000000000000000000000000000000000000 refs/heads/feat/1-x 0000000000000000000000000000000000000000`n"
+          $refs | bash .githooks/pre-push
+          if ($LASTEXITCODE -ne 0) { throw "pre-push bloqueou branch comum" }
+          "" | bash .githooks/pre-push
+          if ($LASTEXITCODE -ne 0) { throw "pre-push falhou com stdin vazia" }
+        shell: pwsh

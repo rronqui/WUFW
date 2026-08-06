@@ -1,0 +1,34 @@
+name: Bug
+description: Algo no WUFW está quebrado ou errado
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: O que aconteceu?
+      description: Comportamento observado vs. esperado. Inclua o comando exato.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reprodução
+      description: Passos mínimos, com flags reais (ex.: `wufw status --json`).
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Ambiente e evidência
+      description: "Saída de `wufw --json doctor` (ou `wufw status`), versão do Windows e do PowerShell (`$PSVersionTable.PSVersion`)."
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Segurança
+      options:
+        - label: Nenhum segredo (chaves, tokens, conteúdo de advisor.json) incluído nesta issue
