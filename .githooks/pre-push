@@ -13,14 +13,17 @@ default_branch="${default_ref#origin/}"
 
 blocked=0
 while read -r local_ref local_sha remote_ref remote_sha; do
-  [ -z "$local_ref" ] && continue
+  # Sem skip para local_ref vazio: 'git push origin :main' (deleção) tem local
+  # ref vazio mas remote ref refs/heads/<default> — o checape abaixo o pega.
+  branch=""
   case "$local_ref" in
-    refs/heads/*) ;;
-    *) continue ;; # tag ou outro ref: não é push de branch
+    refs/heads/*) branch="${local_ref#refs/heads/}" ;;
   esac
-  branch="${local_ref#refs/heads/}"
-  if [ "$branch" = "$default_branch" ]; then
-    echo "pre-push: push direto na '$branch' bloqueado — mudança entra por issue + branch + PR." >&2
+  # Checa o local ref E o remote ref: refspecs como 'git push origin HEAD:main'
+  # enviam HEAD/feature no campo 1 e refs/heads/<default> no campo 3 — o
+  # remote ref precisa ser checado mesmo quando o local ref não é um branch.
+  if [ "$branch" = "$default_branch" ] || [ "$remote_ref" = "refs/heads/$default_branch" ]; then
+    echo "pre-push: push direto na '$default_branch' bloqueado — mudança entra por issue + branch + PR." >&2
     echo "  1) gh issue create (ou use a issue existente, nº N)" >&2
     echo "  2) git switch -c fix/#N-descricao   (ou feat/#N-descricao)" >&2
     echo "  3) git push -u origin HEAD && gh pr create  (corpo: Closes #N)" >&2
