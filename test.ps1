@@ -87,7 +87,7 @@ try {
         $LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $testData 'wufw\state.json'))
     }
     Test-Check 'formas de versão pública são equivalentes' {
-        $expected = 'wufw 1.3.2' # x-release-please-version
+        $expected = 'wufw 1.3.3' # x-release-please-version
         $values = @(
             (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --version | Out-String).Trim(),
             (& pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main -version | Out-String).Trim(),
@@ -201,7 +201,7 @@ try {
         $LASTEXITCODE -eq 1 -and $out -match 'exige --source etw'
     }
     Test-Check 'saída JSON de versão é um envelope único' {
-        $expected = '1.3.2' # x-release-please-version
+        $expected = '1.3.3' # x-release-please-version
         $raw = & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $main --json --version | Out-String
         $obj = $raw | ConvertFrom-Json
         $LASTEXITCODE -eq 0 -and $obj.schemaVersion -eq 1 -and $obj.ok -and

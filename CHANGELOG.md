@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.3](https://github.com/rronqui/WUFW/compare/v1.3.2...v1.3.3) (2026-08-07)
+
+
+### Bug Fixes
+
+* implementação ([#14](https://github.com/rronqui/WUFW/issues/14)) ([#15](https://github.com/rronqui/WUFW/issues/15)) ([63d7cd6](https://github.com/rronqui/WUFW/commit/63d7cd61b75b087fe33149159f4b9ececc714375))
+
 ## [1.3.2](https://github.com/rronqui/WUFW/compare/v1.3.1...v1.3.2) (2026-08-06)
 
 
